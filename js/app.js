@@ -107,8 +107,15 @@
   }
 
   var fontTimer = 0;
+  /*
+   * 脏标记：文档没动过就不必再问字体服务。loadFontTabs 每次都要把
+   * 整个 doc stringify 一遍（几十万个 px 元素逐个走过 replacer），
+   * 挂在「打开代码面板」这种高频动作上纯属浪费。
+   */
+  var fontStale = true;
   function scheduleFontTabs() {
     /* 文案改了字体点阵也要跟着变，但别在拖拽的每一帧都去请求 */
+    fontStale = true;
     clearTimeout(fontTimer);
     fontTimer = setTimeout(loadFontTabs, 600);
   }
@@ -1810,6 +1817,7 @@
         }
       }
       state.fontRaw = next;
+      fontStale = false;
       /* j.font 有值 = 这次真的重新生成了（字符集/字体源/字号有变化） */
       if (j.font) {
         toast('字库已生成：' + String(j.font).split(/[\\\/]/).pop() +
@@ -2377,6 +2385,13 @@
    */
   var hlCache = {};
   var lastCodeHtml = null;   /* 上次真正写进 DOM 的高亮结果：没变就别重排 2.9MB */
+  /*
+   * DOM 里最多放 12 万字符。ui_assets.c 全文 1.7MB（转义后 2.9MB），
+   * 整段塞进 <pre> 一次就是几百毫秒的解析 + 大布局，且之后每次面板
+   * 重绘都在给浏览器添堵。截断只是显示层的限制：复制按钮拿的是
+   * state.raw 里的全文，导出 C 也是全文。
+   */
+  var MAX_DOM_TEXT = 120000;
   function renderCodeBody() {
     var raw = buildTexts();
     var entry = raw[state.tabKey] || raw[Object.keys(raw)[0]];
@@ -2384,16 +2399,28 @@
     opsCount.textContent = ops.length + ' 条调用';
     if (!entry) { codeEl.textContent = ''; lastCodeHtml = null; return; }
 
+    var text = entry.text;
+    var truncated = text.length > MAX_DOM_TEXT;
+    if (truncated) text = text.slice(0, MAX_DOM_TEXT);
+
     var html;
     var hit = hlCache[state.tabKey];
-    if (hit && hit.text === entry.text) {
+    if (hit && hit.text === text) {
       html = hit.html;
-    } else if (entry.lang === 'c' && entry.text.length <= 200000) {
-      html = hlC(entry.text);
+    } else if (entry.lang === 'c' && text.length <= 60000) {
+      /* 高亮阈值 6 万字符：可读代码（screen/ui.h/ui_events.c）都在这个量级内；
+       * assets.c 截断后仍有 12 万字符且几乎全是数字，5 遍正则上色纯属浪费 */
+      html = hlC(text);
     } else {
-      html = esc(entry.text);
+      html = esc(text);
     }
-    hlCache[state.tabKey] = { text: entry.text, html: html };
+    if (truncated) {
+      var kb = Math.round(entry.text.length / 1024);
+      html += '<div class="code-truncated">── 内容过大（共 ' + kb +
+        ' KB），此处只显示前 ' + Math.round(MAX_DOM_TEXT / 1024) +
+        ' KB。完整内容请用「复制」按钮或「导出 C」──</div>';
+    }
+    hlCache[state.tabKey] = { text: text, html: html };
     /*
      * innerHTML 是这条链路最后也是最大的一笔：2.9MB 的字符串重新解析
      * 要几百毫秒。文本没变时（切走再切回、点选控件、拖拽结束）跳过它。
@@ -3421,11 +3448,27 @@
 
   document.getElementById('btn-code').addEventListener('click', function () {
     appEl.classList.toggle('coder-open');
-    if (appEl.classList.contains('coder-open')) { renderCodeBody(); loadFontTabs(); }
+    if (appEl.classList.contains('coder-open')) {
+      renderCodeBody();
+      if (fontStale) loadFontTabs();
+    } else {
+      freeCodeDom();
+    }
   });
   document.getElementById('btn-close-code').addEventListener('click', function () {
     appEl.classList.remove('coder-open');
+    freeCodeDom();
   });
+
+  /*
+   * 关面板就把大文本从 DOM 里卸掉：带大背景图的工程里 ui_assets.c
+   * 渲染出来是 2.9MB 的节点，一直挂在（隐藏的）DOM 里会让整页持续变钝，
+   * 再打开也要付一次大布局。高亮结果在 hlCache 里，重开是纯 innerHTML。
+   */
+  function freeCodeDom() {
+    codeEl.textContent = '';
+    lastCodeHtml = null;
+  }
 
   document.getElementById('btn-copy').addEventListener('click', function () {
     var entry = state.raw[state.tabKey];
