@@ -142,7 +142,18 @@
       <button class="tbtn" id="btn-run" title="运行真机程序，可以交互（需要本机的编译服务 node sim/server.js）">
         <svg class="ico"><use href="#i-play"/></svg><span>运行</span>
       </button>
-      <button class="tbtn" id="btn-save" title="导出工程 JSON">
+      <button class="tbtn" id="btn-new" title="新建工程：清空画布从头开始（保留当前分辨率）">
+        <svg class="ico"><use href="#i-plus"/></svg><span>新建</span>
+      </button>
+      <button class="tbtn" id="btn-open-dir" title="打开工程文件夹（里面要有 project.json），之后改动自动保存" hidden>
+        <svg class="ico"><use href="#i-open"/></svg><span>打开工程</span>
+      </button>
+      <button class="tbtn" id="btn-load" title="导入工程 JSON 文件（旧版单文件方式，也能打开 project.json）">
+        <svg class="ico"><use href="#i-open"/></svg><span>读取</span>
+      </button>
+      <span id="proj-status" title="当前工程与保存状态">未命名工程</span>
+      <button class="tbtn" id="btn-resume" title="重新绑定上次的工程文件夹" hidden></button>
+      <button class="tbtn" id="btn-save" title="保存工程（Ctrl+S）：选一个文件夹作为工程位置，之后所有改动自动保存进 project.json">
         <svg class="ico"><use href="#i-save"/></svg><span>保存</span>
       </button>
       <button class="tbtn" id="btn-export-c" title="把生成的全部 C/H 文件写入一个文件夹（不支持选文件夹的浏览器会下载 ZIP）">
@@ -153,9 +164,6 @@
       </button>
       <button class="tbtn" id="btn-font" title="中文字体：选字体源（黑体/雅黑/宋体…）、自定义字号。字库按用到的字现生成，导出时带上">
         <svg class="ico"><use href="#i-spark"/></svg><span>字体</span>
-      </button>
-      <button class="tbtn" id="btn-load" title="导入工程 JSON">
-        <svg class="ico"><use href="#i-open"/></svg><span>读取</span>
       </button>
       <input type="file" id="file-load" accept=".json" hidden>
       <input type="file" id="file-image" accept="image/*" hidden>

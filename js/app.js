@@ -124,6 +124,7 @@
     state.history.push(state.doc);
     syncToolbar();
     scheduleFontTabs();
+    markDirty();
   }
 
   function syncToolbar() {
@@ -2281,11 +2282,19 @@
    * 所以有服务就走 /api/export 拿完整清单，没服务就退化为纯界面代码并明确告警。
    */
   async function exportC() {
-    /* 选文件夹必须趁用户点击的激活态还在，放到任何 await 之前 */
+    /*
+     * 选文件夹必须趁用户点击的激活态还在，放到任何 await 之前。
+     * 工程文件夹已绑定时不用问：直接写进 <工程>/export/ 子文件夹。
+     */
     var dir = null;
-    if (window.showDirectoryPicker) {
+    var dirLabel = '';
+    if (projectDir) {
+      dir = await projectDir.getDirectoryHandle('export', { create: true });
+      dirLabel = projectDir.name + '/export';
+    } else if (window.showDirectoryPicker) {
       try {
         dir = await window.showDirectoryPicker();
+        dirLabel = dir.name;
       } catch (err) {
         if (err && err.name === 'AbortError') return;   /* 用户取消，不打扰 */
         /* 权限被拒或环境不支持：继续走 ZIP 退路 */
@@ -2336,8 +2345,8 @@
         await writable.close();
       }
       toast(withFonts
-        ? '已导出 ' + files.length + ' 个文件到「' + dir.name + '」（含 ' + chars + ' 字字体）'
-        : '已导出 ' + files.length + ' 个文件到「' + dir.name + '」，但缺少字体 .c',
+        ? '已导出 ' + files.length + ' 个文件到「' + dirLabel + '」（含 ' + chars + ' 字字体）'
+        : '已导出 ' + files.length + ' 个文件到「' + dirLabel + '」，但缺少字体 .c',
         withFonts ? 'ok' : 'warn', 5000);
       hideLoading();
       return;
@@ -2628,8 +2637,185 @@
 
   // ---------------------------------------------------------------- 文件
 
+  /*
+   * 工程机制：工程 = 一个文件夹。
+   *
+   *   MyUI/
+   *     project.json   设计文档（与旧版单文件 JSON 100% 兼容）
+   *     export/        「导出 C」的默认落点
+   *
+   * 绑定文件夹用的是 File System Access API（http://localhost 与 https 下可用；
+   * file:// 直开时 showDirectoryPicker 不在，降级成原来的下载/选文件流程）。
+   * 文件夹句柄存进 IndexedDB，重开浏览器后顶栏出现「恢复上次工程」按钮。
+   */
+  var projectDir = null;
+  var projectName = '';
+  var projDirty = false;
+  var autoSaveTimer = 0;
+  var FS_OK = typeof window.showDirectoryPicker === 'function';
+  var projStatusEl = document.getElementById('proj-status');
+
+  function pad2(n) { return (n < 10 ? '0' : '') + n; }
+  function setProjStatus(txt) {
+    if (projStatusEl) projStatusEl.textContent = txt;
+    document.title = 'LVGL-Designer' + (txt ? ' — ' + txt.split(' · ')[0] : '');
+  }
+  function markDirty() {
+    projDirty = true;
+    clearTimeout(autoSaveTimer);
+    setProjStatus((projectName || '未命名工程') + ' · 修改中…');
+    if (projectDir) {
+      autoSaveTimer = setTimeout(function () {
+        if (!projectDir || !projDirty) return;
+        writeProjectTo(projectDir, true).catch(function () { /* 下次再试 */ });
+      }, 2500);
+    }
+  }
+
+  /* ---- IndexedDB 最小封装：只为了把文件夹句柄活过浏览器重启 ---- */
+  function idbRun(mode, fn) {
+    return new Promise(function (resolve, reject) {
+      var rq = indexedDB.open('lvgl-designer', 1);
+      rq.onupgradeneeded = function () { rq.result.createObjectStore('kv'); };
+      rq.onerror = function () { reject(rq.error); };
+      rq.onsuccess = function () {
+        var tx = rq.result.transaction('kv', mode);
+        var out;
+        /* put() 对不可克隆的值是同步抛异常的，不接住 promise 就永远不落定 */
+        try { out = fn(tx.objectStore('kv')); }
+        catch (err) { rq.result.close(); reject(err); return; }
+        tx.oncomplete = function () { rq.result.close(); resolve(out && out.result !== undefined ? out.result : undefined); };
+        tx.onerror = function () { rq.result.close(); reject(tx.error); };
+      };
+    });
+  }
+  function idbSet(k, v) { return idbRun('readwrite', function (s) { return s.put(v, k); }).catch(function () {}); }
+  function idbDel(k) { return idbRun('readwrite', function (s) { return s.delete(k); }).catch(function () {}); }
+
+  function projectJSON() { return JSON.stringify(state.doc, null, 2); }
+
+  async function writeProjectTo(dir, silent) {
+    var fh = await dir.getFileHandle('project.json', { create: true });
+    var w = await fh.createWritable();
+    await w.write(projectJSON());
+    await w.close();
+    projDirty = false;
+    var t = new Date();
+    var verb = silent ? '已自动保存' : '已保存';
+    setProjStatus(projectName + ' · ' + verb + ' ' + pad2(t.getHours()) + ':' + pad2(t.getMinutes()));
+  }
+
+  async function saveProject() {
+    if (!FS_OK) { saveJSON(); return; }   /* 浏览器不支持选文件夹：退回下载 JSON */
+    try {
+      if (!projectDir) {
+        projectDir = await window.showDirectoryPicker({ mode: 'readwrite' });
+        hideResume();
+      }
+      /* 工程名跟文件夹走，写回 doc 让 JSON 自我描述 */
+      state.doc.settings = state.doc.settings || {};
+      state.doc.settings.projectName = projectDir.name;
+      projectName = projectDir.name;
+      await writeProjectTo(projectDir, false);
+      /* 句柄持久化放最后：就算 IndexedDB 失败，工程也已经落盘了 */
+      idbSet('projectDir', projectDir);
+      toast('工程已保存到「' + projectDir.name + '/project.json」（之后改动会自动保存）', 'ok');
+    } catch (e) {
+      if (e && e.name === 'AbortError') return;
+      toast('保存失败：' + e.message, 'warn');
+    }
+  }
+
+  async function loadFromDir(dir) {
+    showLoading('正在打开工程「' + dir.name + '」…');
+    try {
+      var fh = await dir.getFileHandle('project.json');
+      var file = await fh.getFile();
+      var text = await file.text();
+      var doc = await parseDocAsync(text);
+      projectDir = dir;
+      projectName = dir.name;
+      projDirty = false;
+      hideResume();
+      applyDoc(doc);
+      setProjStatus(projectName + ' · 已打开');
+      idbSet('projectDir', dir);   /* 失败不影响本次打开 */
+      toast('已打开工程「' + dir.name + '」（改动将自动保存到该文件夹）', 'ok');
+    } catch (e) {
+      projectDir = null;
+      if (e && e.name === 'NotFoundError') {
+        toast('「' + dir.name + '」里没有 project.json —— 先点「保存」生成一个', 'warn');
+      } else {
+        toast('打开失败：' + (e && e.message || e), 'bad');
+      }
+    } finally {
+      hideLoading();
+    }
+  }
+
+  async function openProjectDir() {
+    if (!FS_OK) return;
+    try {
+      var dir = await window.showDirectoryPicker({ mode: 'readwrite' });
+      await loadFromDir(dir);
+    } catch (e) {
+      if (e && e.name !== 'AbortError') toast('打开失败：' + e.message, 'warn');
+    }
+  }
+
+  function newProject() {
+    if (projDirty && !window.confirm('当前工程有未保存的改动，新建后会丢失。确定继续？')) return;
+    var s = currentScreen();
+    state.doc = IR.newDoc(s.w, s.h);
+    state.doc.settings = { projectName: '未命名工程' };
+    projectName = '未命名工程';
+    projectDir = null;
+    projDirty = false;
+    idbDel('projectDir');
+    hideResume();
+    applyDoc(state.doc);
+    setProjStatus('未命名工程');
+    toast('已新建工程（当前分辨率 ' + s.w + ' × ' + s.h + ' 保留）', 'ok');
+  }
+
+  /* ---- 恢复上次工程：浏览器重启后句柄权限回落为 prompt，需要一次用户手势 ---- */
+  var resumeBtn = document.getElementById('btn-resume');
+  function hideResume() { if (resumeBtn) resumeBtn.hidden = true; }
+  async function tryRestoreProject() {
+    if (!FS_OK || !resumeBtn) return;
+    try {
+      var h = await new Promise(function (resolve) {
+        var rq = indexedDB.open('lvgl-designer', 1);
+        rq.onupgradeneeded = function () { rq.result.createObjectStore('kv'); };
+        rq.onsuccess = function () {
+          var tx = rq.result.transaction('kv', 'readonly');
+          var g = tx.objectStore('kv').get('projectDir');
+          g.onsuccess = function () { resolve(g.result || null); };
+          g.onerror = function () { resolve(null); };
+        };
+        rq.onerror = function () { resolve(null); };
+      });
+      if (!h) return;
+      var perm = await h.queryPermission({ mode: 'readwrite' });
+      if (perm === 'granted') {
+        await loadFromDir(h);
+      } else {
+        resumeBtn.textContent = '恢复上次工程「' + h.name + '」';
+        resumeBtn.hidden = false;
+        resumeBtn.onclick = async function () {
+          try {
+            var p = await h.requestPermission({ mode: 'readwrite' });
+            if (p === 'granted') await loadFromDir(h);
+            else hideResume();
+          } catch (err) { hideResume(); }
+        };
+      }
+    } catch (e) { /* IndexedDB 不可用就算了 */ }
+  }
+
+  /* 旧版流程保留：不支持选文件夹的浏览器用下载 JSON / 选文件兜底 */
   function saveJSON() {
-    var blob = new Blob([JSON.stringify(state.doc, null, 2)], { type: 'application/json' });
+    var blob = new Blob([projectJSON()], { type: 'application/json' });
     var a = document.createElement('a');
     a.href = URL.createObjectURL(blob);
     a.download = (state.doc.screens[0].name || 'ui') + '.json';
@@ -3322,7 +3508,13 @@
   document.getElementById('btn-redo').addEventListener('click', redo);
   document.getElementById('btn-del').addEventListener('click', deleteSelected);
   document.getElementById('btn-dup').addEventListener('click', duplicateSelected);
-  document.getElementById('btn-save').addEventListener('click', saveJSON);
+  document.getElementById('btn-save').addEventListener('click', saveProject);
+  document.getElementById('btn-new').addEventListener('click', newProject);
+  var openDirBtn = document.getElementById('btn-open-dir');
+  if (openDirBtn && FS_OK) {
+    openDirBtn.hidden = false;
+    openDirBtn.addEventListener('click', openProjectDir);
+  }
   document.getElementById('btn-demo').addEventListener('click', loadDemo);
   /* 别直接把 startLive 挂上去：它的第一个参数是 scale，事件对象会把 simWant 污染成 NaN */
   if (simBuildBtn) {
@@ -3386,6 +3578,11 @@
     if (assetsModalEl && !assetsModalEl.hidden && e.target === assetsModalEl) closeAssetsModal();
     if (fontModalEl && !fontModalEl.hidden && e.target === fontModalEl) closeFontModal();
   });
+  /* 自动保存 2.5s 一拍，手快关页面也可能撞上未落盘的改动 —— 拦一下 */
+  window.addEventListener('beforeunload', function (e) {
+    if (projDirty) { e.preventDefault(); e.returnValue = ''; }
+  });
+
   document.getElementById('btn-load').addEventListener('click', function () {
     document.getElementById('file-load').click();
   });
@@ -3542,6 +3739,7 @@
       return;
     }
     if (meta && e.key.toLowerCase() === 'y') { e.preventDefault(); redo(); return; }
+    if (meta && e.key.toLowerCase() === 's') { e.preventDefault(); saveProject(); return; }
     if (meta && e.key.toLowerCase() === 'd') { e.preventDefault(); duplicateSelected(); return; }
     if (meta && e.key.toLowerCase() === 'c') { e.preventDefault(); if (copySelected()) toast('已复制控件，Ctrl+V 粘贴', 'ok', 1500); return; }
     if (meta && e.key.toLowerCase() === 'x') { e.preventDefault(); if (copySelected()) deleteSelected(); return; }
@@ -3587,6 +3785,8 @@
   state.tabKey = 'screen:' + state.activeScreenId;
   renderAll();
   loadFontTabs();          /* 服务在的话，把字体页签异步补进代码面板 */
+  setProjStatus('未命名工程');
+  tryRestoreProject();     /* 上次的工程文件夹：权限还在就直接续上，否则给「恢复」按钮 */
   layoutStage();
   setZoom(100);
   centerStage();
