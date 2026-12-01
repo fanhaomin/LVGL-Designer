@@ -320,17 +320,60 @@
 
   // ---------------------------------------------------------------- 撤销
 
+  /*
+   * 大资源（整屏背景图这类）的点阵是几十万个数字的数组，直接 stringify 的话
+   * 每次点选/拖动/改属性都要序列化好几 MB、再存 80 份快照——这是编辑器卡顿的
+   * 主因。快照时把 px 数组换成占位符，真数组留在注册表里按引用共享；
+   * undo/redo 时再从注册表还原。数组内容本身从不复制。
+   */
+  var PX_TOKEN_PREFIX = '__lv_px_ref:';
+  var pxSeq = 0;
+  var pxTokenOf = new WeakMap();   // Array -> 占位符（同一数组永远同一个 token）
+  var pxRegistry = new Map();      // 占位符 -> Array
+
+  function stringifyDoc(doc) {
+    return JSON.stringify(doc, function (key, value) {
+      if (key === 'px' && Array.isArray(value)) {
+        var t = pxTokenOf.get(value);
+        if (!t) {
+          t = PX_TOKEN_PREFIX + (++pxSeq) + ':' + value.length;
+          pxTokenOf.set(value, t);
+          pxRegistry.set(t, value);
+        }
+        return t;
+      }
+      return value;
+    });
+  }
+
+  function hydrateDoc(parsed) {
+    (function walk(n) {
+      if (Array.isArray(n)) { n.forEach(walk); return; }
+      if (n && typeof n === 'object') {
+        Object.keys(n).forEach(function (k) {
+          var v = n[k];
+          if (typeof v === 'string' && v.indexOf(PX_TOKEN_PREFIX) === 0) {
+            var arr = pxRegistry.get(v);
+            if (arr) { n[k] = arr; return; }
+          }
+          walk(v);
+        });
+      }
+    })(parsed);
+    return parsed;
+  }
+
   function History(limit) {
     this.limit = limit || 80;
     this.stack = [];
     this.index = -1;
   }
   History.prototype.reset = function (doc) {
-    this.stack = [JSON.stringify(doc)];
+    this.stack = [stringifyDoc(doc)];
     this.index = 0;
   };
   History.prototype.push = function (doc) {
-    var snap = JSON.stringify(doc);
+    var snap = stringifyDoc(doc);
     if (this.stack[this.index] === snap) return false;
     this.stack = this.stack.slice(0, this.index + 1);
     this.stack.push(snap);
@@ -343,12 +386,12 @@
   History.prototype.undo = function () {
     if (!this.canUndo()) return null;
     this.index -= 1;
-    return JSON.parse(this.stack[this.index]);
+    return hydrateDoc(JSON.parse(this.stack[this.index]));
   };
   History.prototype.redo = function () {
     if (!this.canRedo()) return null;
     this.index += 1;
-    return JSON.parse(this.stack[this.index]);
+    return hydrateDoc(JSON.parse(this.stack[this.index]));
   };
 
   global.LV.IR = {

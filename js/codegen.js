@@ -238,64 +238,103 @@
     return ((r >> 3) << 11) | ((g >> 2) << 5) | (b >> 3);
   }
 
-  /** 资源字节：有真实像素就用，否则按 w/h 铺一张纯色（明确标注为占位） */
+  /**
+   * 资源字节：有真实像素就用，否则按 w/h 铺一张纯色（明确标注为占位）。
+   *
+   * cf 决定像素布局：
+   *   RGB565    —— 2 字节/像素，小端；不透明，适合照片/底图。
+   *   ARGB8888  —— 4 字节/像素，内存序 B,G,R,A（见 lv_color32_t）；带透明，
+   *                适合图标。图标必须有 alpha，否则透明区在真机上是一块黑方块。
+   */
   function assetBytes(asset) {
-    if (!asset) return { w: 1, h: 1, bytes: [0x00, 0x00], placeholder: true };
+    if (!asset) return { w: 1, h: 1, bytes: [0x00, 0x00], placeholder: true, cf: 'RGB565', bpp: 2 };
     var w = Math.max(1, Math.round(asset.w || 1));
     var h = Math.max(1, Math.round(asset.h || 1));
+    var cf = asset.cf === 'ARGB8888' ? 'ARGB8888' : 'RGB565';
+    var bpp = cf === 'ARGB8888' ? 4 : 2;
     if (asset.px && asset.px.length) {
-      return { w: w, h: h, bytes: Array.prototype.slice.call(asset.px), placeholder: false };
+      return { w: w, h: h, bytes: Array.prototype.slice.call(asset.px),
+        placeholder: false, cf: cf, bpp: bpp };
     }
     var v = hexColorToRgb565(asset.color || '#808080');
     var lo = v & 0xFF;
     var hi = (v >> 8) & 0xFF;
     var bytes = [];
     for (var i = 0; i < w * h; i++) bytes.push(lo, hi);
-    return { w: w, h: h, bytes: bytes, placeholder: true };
+    return { w: w, h: h, bytes: bytes, placeholder: true, cf: 'RGB565', bpp: 2 };
+  }
+
+  /*
+   * 每个资源的 C 文本按内容缓存：背景图这类大资源有几十万个字节，
+   * 每次渲染都重新格式化一遍会拖垮编辑器。键里带抽样校验和，
+   * 同名同尺寸但像素换了的情况也会失效重算。
+   */
+  var assetTextCache = new Map();
+
+  function assetCacheKey(name, a) {
+    var px = (a && a.px) || [];
+    var step = Math.max(1, Math.floor(px.length / 17));
+    var s = px.length | 0;
+    for (var i = 0; i < px.length; i += step) s = (s * 31 + (px[i] | 0)) & 0x7FFFFFFF;
+    return [name, a && a.w, a && a.h, a && a.cf, s].join('|');
+  }
+
+  function assetBlock(name, a) {
+    var key = assetCacheKey(name, a);
+    if (assetTextCache.has(key)) return assetTextCache.get(key);
+
+    var Cmd = global.LV.Commands;
+    var L = [];
+    var info = assetBytes(a);
+    var sym = Cmd.assetVar(name);
+    var stride = info.w * info.bpp;
+
+    L.push('/* ' + name + '  ' + info.w + ' x ' + info.h + '  ' + info.bytes.length + ' 字节' +
+      '  ' + info.cf +
+      (info.placeholder ? '  [占位图：导入真实图片后替换]' : '') + ' */');
+    L.push('static const uint8_t ' + sym + '_map[] = {');
+
+    var row = [];
+    for (var i = 0; i < info.bytes.length; i += 12) {
+      var chunk = info.bytes.slice(i, i + 12).map(function (b) {
+        return '0x' + (b & 0xFF).toString(16).toUpperCase().padStart(2, '0');
+      });
+      row.push(INDENT + chunk.join(', '));
+    }
+    L.push(row.join(',\n'));
+    L.push('};');
+    L.push('');
+    L.push('const lv_image_dsc_t ' + sym + ' = {');
+    L.push(INDENT + '.header.magic  = LV_IMAGE_HEADER_MAGIC,');
+    L.push(INDENT + '.header.cf     = LV_COLOR_FORMAT_' + info.cf + ',');
+    L.push(INDENT + '.header.w      = ' + info.w + ',');
+    L.push(INDENT + '.header.h      = ' + info.h + ',');
+    L.push(INDENT + '.header.stride = ' + stride + ',');
+    L.push(INDENT + '.data_size     = sizeof(' + sym + '_map),');
+    L.push(INDENT + '.data          = ' + sym + '_map,');
+    L.push('};');
+    L.push('');
+
+    var text = L.join('\n');
+    if (assetTextCache.size > 64) assetTextCache.clear();
+    assetTextCache.set(key, text);
+    return text;
   }
 
   function genAssets(doc, names) {
-    var Cmd = global.LV.Commands;
     var L = [];
     L.push('/**');
     L.push(' * ui_assets.c —— 图片资源');
     L.push(' * 由 LVGL Web Designer 生成，重新导出会覆盖，请勿手改。');
-    L.push(' * 像素格式：RGB565 小端，每像素 2 字节；LVGL 9.x 用 lv_image_dsc_t 描述。');
+    L.push(' * 像素格式：RGB565（2 字节/像素，小端）或 ARGB8888（4 字节/像素，B,G,R,A）。');
+    L.push(' * 图标用 ARGB8888 保留透明通道；LVGL 9.x 用 lv_image_dsc_t 描述。');
     L.push(' */');
     L.push('');
     L.push('#include "ui.h"');
     L.push('');
 
     names.forEach(function (name) {
-      var a = (doc.assets || {})[name];
-      var info = assetBytes(a);
-      var sym = Cmd.assetVar(name);
-      var stride = info.w * 2;
-
-      L.push('/* ' + name + '  ' + info.w + ' x ' + info.h + '  ' + info.bytes.length + ' 字节' +
-        (info.placeholder ? '  [占位图：导入真实图片后替换]' : '') + ' */');
-      L.push('static const uint8_t ' + sym + '_map[] = {');
-
-      var row = [];
-      for (var i = 0; i < info.bytes.length; i += 12) {
-        var chunk = info.bytes.slice(i, i + 12).map(function (b) {
-          return '0x' + (b & 0xFF).toString(16).toUpperCase().padStart(2, '0');
-        });
-        row.push(INDENT + chunk.join(', '));
-      }
-      L.push(row.join(',\n'));
-      L.push('};');
-      L.push('');
-      L.push('const lv_image_dsc_t ' + sym + ' = {');
-      L.push(INDENT + '.header.magic  = LV_IMAGE_HEADER_MAGIC,');
-      L.push(INDENT + '.header.cf     = LV_COLOR_FORMAT_RGB565,');
-      L.push(INDENT + '.header.w      = ' + info.w + ',');
-      L.push(INDENT + '.header.h      = ' + info.h + ',');
-      L.push(INDENT + '.header.stride = ' + stride + ',');
-      L.push(INDENT + '.data_size     = sizeof(' + sym + '_map),');
-      L.push(INDENT + '.data          = ' + sym + '_map,');
-      L.push('};');
-      L.push('');
+      L.push(assetBlock(name, (doc.assets || {})[name]));
     });
 
     return L.join('\n');

@@ -6,7 +6,9 @@
  *   2. POST /api/sim  —— 收 doc，生成 C，编译，渲染，回一张真 LVGL 的图
  *   3. POST /api/build —— 收 doc，只编译出可执行文件，不启动（编辑器上的「编译」）
  *   4. POST /api/live  —— 收 doc，编译（若需要）并常驻运行，流式回帧（「运行」）
- *   3. GET  /api/ping —— 让编辑器知道"模拟器可用"
+ *   5. POST /api/export —— 收 doc，回全部 C/H 与中文字体源文件（「导出 C」）
+ *   6. POST /api/fonts —— 收 doc，只回中文字体源文件（代码面板页签）
+ *   7. GET  /api/ping —— 让编辑器知道"模拟器可用"
  *
  * 为什么值得多开一个进程：画布是 DOM 近似（改样式快、能选中），
  * 模拟器是真 LVGL（慢一点，但结果可信）。两者答案不一样时，
@@ -28,6 +30,8 @@ const PORT = Number(process.argv[2]) || 5178;
 
 /* 渲染链路只有一条：就是 sim/pipeline.js，服务端不重复实现 */
 const pipeline = require('./pipeline');
+/* 导出链路：界面源码 + 按字符集生成的中文字体，交给编辑器写盘 */
+const exporter = require('./export');
 
 const MIME = {
   '.html': 'text/html; charset=utf-8',
@@ -322,6 +326,44 @@ const server = http.createServer((req, res) => {
     const ok = fs.existsSync(path.join(SIM, 'bin', 'liblvgl.a'));
     res.writeHead(200, { 'Content-Type': 'application/json' });
     res.end(JSON.stringify({ ok, port: PORT }));
+    return;
+  }
+
+  if (url.startsWith('/api/export') && req.method === 'POST') {
+    const chunks = [];
+    req.on('data', (c) => chunks.push(c));
+    req.on('end', async () => {
+      let payload;
+      try { payload = JSON.parse(Buffer.concat(chunks).toString('utf8')); }
+      catch (e) { res.writeHead(400).end('bad json'); return; }
+      try {
+        const r = await exporter.collectSources(payload.doc);
+        res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+        res.end(JSON.stringify({ ok: true, files: r.files, chars: r.chars, font: r.font }));
+      } catch (e) {
+        res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+        res.end(JSON.stringify({ ok: false, error: String(e.message || e).slice(0, 4000) }));
+      }
+    });
+    return;
+  }
+
+  if (url.startsWith('/api/fonts') && req.method === 'POST') {
+    const chunks = [];
+    req.on('data', (c) => chunks.push(c));
+    req.on('end', async () => {
+      let payload;
+      try { payload = JSON.parse(Buffer.concat(chunks).toString('utf8')); }
+      catch (e) { res.writeHead(400).end('bad json'); return; }
+      try {
+        const r = await exporter.collectFonts(payload.doc);
+        res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+        res.end(JSON.stringify({ ok: true, files: r.files, chars: r.chars, font: r.font }));
+      } catch (e) {
+        res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+        res.end(JSON.stringify({ ok: false, error: String(e.message || e).slice(0, 4000) }));
+      }
+    });
     return;
   }
 

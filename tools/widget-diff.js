@@ -93,8 +93,8 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
       const group = groups[g];
       await ev(`document.querySelector('.page-add').click()`);
       await sleep(250);
-      await ev(`(()=>{const s=document.getElementById('sel-res');s.value='800x480';
-        s.dispatchEvent(new Event('change',{bubbles:true}));})()`);
+      await ev(`(()=>{const w=document.getElementById('res-w'),h=document.getElementById('res-h');
+        w.value='800';h.value='480';h.dispatchEvent(new Event('change',{bubbles:true}));})()`);
       await sleep(200);
 
       for (const t of group) {

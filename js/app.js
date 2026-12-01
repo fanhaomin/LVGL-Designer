@@ -50,11 +50,13 @@
     activeScreenId: null,
     tabKey: null,
     raw: {},
+    fontRaw: {},
     propSearch: '',
     propShowAll: false,
     propOpen: {},
     palQuery: '',
-    zoom: 100
+    zoom: 100,
+    demoKey: null
   };
   state.activeScreenId = state.doc.activeScreenId;
 
@@ -104,9 +106,17 @@
     return IR.getScreen(state.doc, state.activeScreenId);
   }
 
+  var fontTimer = 0;
+  function scheduleFontTabs() {
+    /* 文案改了字体点阵也要跟着变，但别在拖拽的每一帧都去请求 */
+    clearTimeout(fontTimer);
+    fontTimer = setTimeout(loadFontTabs, 600);
+  }
+
   function pushHistory() {
     state.history.push(state.doc);
     syncToolbar();
+    scheduleFontTabs();
   }
 
   function syncToolbar() {
@@ -1673,10 +1683,324 @@
       text: Cmd.toText(state.screenOps[currentScreen().id] || []),
       lang: 'txt'
     };
-    raw.json = { label: 'doc.json', text: JSON.stringify(state.doc, null, 2), lang: 'txt' };
+    /* doc.json 只是给人看的：大点阵（整屏背景图几十万字节）截断成摘要，
+     * 否则每次渲染都要 pretty-print 一份 5.5MB 的字符串，编辑器会卡死 */
+    raw.json = {
+      label: 'doc.json',
+      text: JSON.stringify(state.doc, function (key, value) {
+        if (key === 'px' && Array.isArray(value) && value.length > 64) {
+          return '…(' + value.length + ' 字节点阵，完整数据见 ui_assets.c 或「导出 C」)';
+        }
+        return value;
+      }, 2),
+      lang: 'txt'
+    };
+
+    /* 字体由本机服务生成，异步拿到后挂进同一份清单，代码面板就有了字体页签 */
+    Object.keys(state.fontRaw).forEach(function (k) { raw[k] = state.fontRaw[k]; });
 
     state.raw = raw;
     return raw;
+  }
+
+  var fontLoading = false;
+  async function loadFontTabs() {
+    if (fontLoading) return;
+    fontLoading = true;
+    try {
+      var base = await simDiscover();
+      if (base === null) return;
+      var r = await fetch((base || '') + '/api/fonts', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ doc: state.doc })
+      });
+      var j = await r.json();
+      if (!j.ok || !j.files) return;
+      var next = {};
+      j.files.forEach(function (f) {
+        next['font:' + f.name] = { label: f.name, text: f.text, lang: 'c' };
+      });
+      var changed = Object.keys(next).length !== Object.keys(state.fontRaw).length;
+      if (!changed) {
+        for (var k in next) {
+          if (!state.fontRaw[k] || state.fontRaw[k].text !== next[k].text) { changed = true; break; }
+        }
+      }
+      state.fontRaw = next;
+      if (changed) { renderTabs(); renderCodeBody(); }
+    } catch (e) {
+      /* 没服务/生成失败：代码面板保持不含字体页签，导出按钮会另行告警 */
+    } finally {
+      fontLoading = false;
+    }
+  }
+
+  /* zip-start */
+  /* 不依赖第三方库的最小 ZIP 写入器（store 模式）：浏览器不支持选文件夹时的退路 */
+  var crcTable = null;
+  function crc32(bytes) {
+    if (!crcTable) {
+      crcTable = new Uint32Array(256);
+      for (var i = 0; i < 256; i++) {
+        var c = i;
+        for (var k = 0; k < 8; k++) c = (c & 1) ? (0xEDB88320 ^ (c >>> 1)) : (c >>> 1);
+        crcTable[i] = c >>> 0;
+      }
+    }
+    var crc = 0xFFFFFFFF;
+    for (var j = 0; j < bytes.length; j++) crc = crcTable[(crc ^ bytes[j]) & 0xFF] ^ (crc >>> 8);
+    return (crc ^ 0xFFFFFFFF) >>> 0;
+  }
+
+  function makeZip(files) {
+    var enc = new TextEncoder();
+    var parts = [], central = [], offset = 0;
+    files.forEach(function (f) {
+      var name = enc.encode(f.name);
+      var data = enc.encode(f.text);
+      var crc = crc32(data);
+
+      var local = new Uint8Array(30 + name.length);
+      var lv = new DataView(local.buffer);
+      lv.setUint32(0, 0x04034B50, true);
+      lv.setUint16(4, 20, true);          /* version needed */
+      lv.setUint16(6, 0x0800, true);      /* UTF-8 文件名 */
+      lv.setUint16(8, 0, true);           /* store：不压缩，C 源码本身已经很小 */
+      lv.setUint16(10, 0, true);          /* time */
+      lv.setUint16(12, 0, true);          /* date */
+      lv.setUint32(14, crc, true);
+      lv.setUint32(18, data.length, true);
+      lv.setUint32(22, data.length, true);
+      lv.setUint16(26, name.length, true);
+      lv.setUint16(28, 0, true);
+      local.set(name, 30);
+      parts.push(local, data);
+
+      var cd = new Uint8Array(46 + name.length);
+      var cv = new DataView(cd.buffer);
+      cv.setUint32(0, 0x02014B50, true);
+      cv.setUint16(4, 20, true);
+      cv.setUint16(6, 20, true);
+      cv.setUint16(8, 0x0800, true);
+      cv.setUint16(10, 0, true);
+      cv.setUint16(12, 0, true);
+      cv.setUint16(14, 0, true);
+      cv.setUint32(16, crc, true);
+      cv.setUint32(20, data.length, true);
+      cv.setUint32(24, data.length, true);
+      cv.setUint16(28, name.length, true);
+      cv.setUint16(30, 0, true);
+      cv.setUint16(32, 0, true);
+      cv.setUint16(34, 0, true);
+      cv.setUint16(36, 0, true);
+      cv.setUint32(38, 0, true);
+      cv.setUint32(42, offset, true);
+      cd.set(name, 46);
+      central.push(cd);
+
+      offset += local.length + data.length;
+    });
+
+    var cdSize = 0;
+    central.forEach(function (c) { cdSize += c.length; });
+    var end = new Uint8Array(22);
+    var ev = new DataView(end.buffer);
+    ev.setUint32(0, 0x06054B50, true);
+    ev.setUint16(4, 0, true);
+    ev.setUint16(6, 0, true);
+    ev.setUint16(8, files.length, true);
+    ev.setUint16(10, files.length, true);
+    ev.setUint32(12, cdSize, true);
+    ev.setUint32(16, offset, true);
+    ev.setUint16(20, 0, true);
+
+    return new Blob(parts.concat(central, [end]), { type: 'application/zip' });
+  }
+  /* zip-end */
+
+  function localExportFiles() {
+    var raw = buildTexts();
+    return Object.keys(raw)
+      .filter(function (k) { return raw[k].lang === 'c'; })
+      .map(function (k) { return { name: raw[k].label, text: raw[k].text }; });
+  }
+
+  /**
+   * 导入图片为资源。
+   *
+   * 浏览器原生解码 jpg/png/webp/bmp/gif(首帧)：画到 canvas 上拿像素，
+   * 全不透明就转 RGB565 小端（2 字节/像素，适合照片底图）；
+   * 有任何透明像素就转 ARGB8888（内存序 B,G,R,A，适合图标）。
+   * 超过 1024px 的边自动等比缩小——4000px 的相机原图塞进来，
+   * 点阵会是几十 MB，编辑器和板子都受不了。
+   * 成功后自动放一个 lv_image 控件到当前页，选中它方便立刻调整。
+   */
+  function importImageFile(file) {
+    var url = URL.createObjectURL(file);
+    var img = new Image();
+    img.onload = function () {
+      URL.revokeObjectURL(url);
+      try {
+        var w = img.naturalWidth, h = img.naturalHeight;
+        var MAX = 1024;
+        if (w > MAX || h > MAX) {
+          var k = MAX / Math.max(w, h);
+          w = Math.max(1, Math.round(w * k));
+          h = Math.max(1, Math.round(h * k));
+        }
+        var c = document.createElement('canvas');
+        c.width = w; c.height = h;
+        var ctx = c.getContext('2d');
+        ctx.drawImage(img, 0, 0, w, h);
+        var data = ctx.getImageData(0, 0, w, h).data;
+
+        /* 扫一遍 alpha：只要有一个像素不是全不透明，就得走 ARGB8888 */
+        var hasAlpha = false;
+        for (var i = 3; i < data.length; i += 4) {
+          if (data[i] !== 255) { hasAlpha = true; break; }
+        }
+
+        var px = new Array(w * h * (hasAlpha ? 4 : 2));
+        if (hasAlpha) {
+          for (var p = 0; p < w * h; p++) {
+            var o = p * 4;
+            px[p * 4]     = data[o + 2];  /* B */
+            px[p * 4 + 1] = data[o + 1];  /* G */
+            px[p * 4 + 2] = data[o];      /* R */
+            px[p * 4 + 3] = data[o + 3];  /* A */
+          }
+        } else {
+          for (var q = 0; q < w * h; q++) {
+            var r = data[q * 4], g = data[q * 4 + 1], b = data[q * 4 + 2];
+            var v = ((r & 0xF8) << 8) | ((g & 0xFC) << 3) | (b >> 3);
+            px[q * 2]     = v & 0xFF;
+            px[q * 2 + 1] = (v >> 8) & 0xFF;
+          }
+        }
+
+        /* 资源名取文件名：非法字符转下划线，重名自动加序号 */
+        var base = (file.name || 'image').replace(/\.[^.]+$/, '')
+          .toLowerCase().replace(/[^a-z0-9_]+/g, '_').replace(/^_+|_+$/g, '') || 'image';
+        if (base === 'img' || /^img_\d+$/.test(base)) base = 'img_' + base;
+        var name = base, n = 2;
+        while (state.doc.assets && state.doc.assets[name]) name = base + '_' + (n++);
+
+        state.doc.assets = state.doc.assets || {};
+        var asset = { w: w, h: h, px: px };
+        if (hasAlpha) asset.cf = 'ARGB8888';
+        state.doc.assets[name] = asset;
+
+        /* 放一个图片控件，居中、按屏幕裁剪 */
+        var W = LV.WIDGETS['lv_image'];
+        var parent = currentScreen().root;
+        var node = IR.createNode(parent, 'lv_image');
+        var sw = currentScreen().w, sh = currentScreen().h;
+        var nw = Math.min(w, sw), nh = Math.min(h, sh);
+        node.w = nw;
+        node.h = nh;
+        node.src = name;
+        node.x = Math.max(0, Math.round((sw - nw) / 2));
+        node.y = Math.max(0, Math.round((sh - nh) / 2));
+        parent.children.push(node);
+        state.selectedId = node.id;
+        state.styleEdit = null;
+
+        pushHistory();
+        renderAll();
+        toast('已导入「' + file.name + '」→ ' + w + '×' + h +
+          (hasAlpha ? '（ARGB8888 带透明）' : '（RGB565）') +
+          (w !== img.naturalWidth ? '，已从 ' + img.naturalWidth + '×' + img.naturalHeight + ' 缩小' : ''), 'ok', 5000);
+      } catch (err) {
+        toast('图片处理失败：' + (err && err.message || err), 'err', 5000);
+      }
+    };
+    img.onerror = function () {
+      URL.revokeObjectURL(url);
+      toast('无法解码该图片文件', 'err', 5000);
+    };
+    img.src = url;
+  }
+
+  /**
+   * 导出全部 C/H 源码到文件夹（或 ZIP）。
+   *
+   * 中文字体点阵是本机服务按工程字符集生成的，浏览器里造不出来；
+   * 所以有服务就走 /api/export 拿完整清单，没服务就退化为纯界面代码并明确告警。
+   */
+  async function exportC() {
+    /* 选文件夹必须趁用户点击的激活态还在，放到任何 await 之前 */
+    var dir = null;
+    if (window.showDirectoryPicker) {
+      try {
+        dir = await window.showDirectoryPicker();
+      } catch (err) {
+        if (err && err.name === 'AbortError') return;   /* 用户取消，不打扰 */
+        /* 权限被拒或环境不支持：继续走 ZIP 退路 */
+      }
+    }
+
+    var files = localExportFiles();
+    var chars = null;
+    var withFonts = false;
+    var base = await simDiscover();
+    if (base !== null) {
+      try {
+        var r = await fetch((base || '') + '/api/export', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ doc: state.doc })
+        });
+        var j = await r.json();
+        if (j.ok && j.files && j.files.length) {
+          files = j.files;
+          chars = j.chars;
+          withFonts = true;
+        }
+      } catch (e) { /* 服务不可用：走下面的本地清单 */ }
+    }
+
+    if (!withFonts) {
+      files = files.concat([{
+        name: 'README_EXPORT.txt',
+        text: '注意：本次导出未连接本机服务（npm start），因此不含 ui_font_cjk*.c。\n' +
+              'ui.h 里声明的中文字体需要在板子上才能生效；请启动服务后重新导出，\n' +
+              '或用 node tools/export-c.js <工程.json> <输出文件夹> 生成完整字体。\n'
+      }]);
+    }
+    if (!files.length) { toast('当前工程没有可导出的 C 文件', 'warn'); return; }
+
+    if (dir) {
+      for (var i = 0; i < files.length; i++) {
+        /* ui_events.c 是用户的事件实现，已存在就别覆盖 */
+        if (files[i].name === 'ui_events.c') {
+          try { await dir.getFileHandle(files[i].name); continue; } catch (e) { /* 不存在，下面创建 */ }
+        }
+        var handle = await dir.getFileHandle(files[i].name, { create: true });
+        var writable = await handle.createWritable();
+        await writable.write(files[i].text);
+        await writable.close();
+      }
+      toast(withFonts
+        ? '已导出 ' + files.length + ' 个文件到「' + dir.name + '」（含 ' + chars + ' 字字体）'
+        : '已导出 ' + files.length + ' 个文件到「' + dir.name + '」，但缺少字体 .c',
+        withFonts ? 'ok' : 'warn', 5000);
+      return;
+    }
+
+    var blob = makeZip(files);
+    var url = URL.createObjectURL(blob);
+    var a = document.createElement('a');
+    a.href = url;
+    a.download = 'lvgl_ui.zip';
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(function () { URL.revokeObjectURL(url); }, 1000);
+    toast(withFonts
+      ? '已下载 lvgl_ui.zip（' + files.length + ' 个文件，含中文字体）'
+      : '已下载 lvgl_ui.zip，但缺少字体 .c：请启动 npm start 后重新导出',
+      withFonts ? 'ok' : 'warn', 5000);
   }
 
   function renderTabs() {
@@ -1830,7 +2154,9 @@
     }
     state.styleEdit = null;
     if (!IR.findNode(currentScreen().root, state.selectedId)) state.selectedId = null;
+    syncResField(currentScreen());
     renderAll();
+    scheduleFontTabs();
   }
 
   function redo() {
@@ -1842,7 +2168,9 @@
     }
     state.styleEdit = null;
     if (!IR.findNode(currentScreen().root, state.selectedId)) state.selectedId = null;
+    syncResField(currentScreen());
     renderAll();
+    scheduleFontTabs();
   }
 
   // ---------------------------------------------------------------- 文件
@@ -1885,31 +2213,63 @@
     var s = currentScreen();
     syncResField(s);
     renderAll();
+    scheduleFontTabs();
     /* 960×600 这类大屏在 100% 下放不进舞台，直接给一个能看全的缩放 */
     fitZoom();
   }
 
-  /** 分辨率下拉里没有的尺寸（比如示例的 960×600）不能留个空框 */
+  var RES_MIN = 16, RES_MAX = 4096;
+
+  /** 把当前页的实际尺寸同步到顶栏两个输入框（切页、读取工程后都要调） */
   function syncResField(s) {
-    var sel = document.getElementById('sel-res');
-    var v = s.w + 'x' + s.h;
-    if (!Array.prototype.some.call(sel.options, function (o) { return o.value === v; })) {
-      var o = document.createElement('option');
-      o.value = v;
-      o.textContent = s.w + ' × ' + s.h;
-      sel.appendChild(o);
-    }
-    sel.value = v;
+    document.getElementById('res-w').value = s.w;
+    document.getElementById('res-h').value = s.h;
   }
+
+  /** 手动设置当前页分辨率：回车或失焦生效，非法值回滚到原尺寸 */
+  function applyResolution() {
+    var wEl = document.getElementById('res-w');
+    var hEl = document.getElementById('res-h');
+    var rawW = String(wEl.value).trim();
+    var rawH = String(hEl.value).trim();
+    if (!/^\d+$/.test(rawW) || !/^\d+$/.test(rawH)) {
+      alert('宽高必须是 ' + RES_MIN + '–' + RES_MAX + ' 之间的整数像素');
+      syncResField(currentScreen());
+      return;
+    }
+    var w = Number(rawW), h = Number(rawH);
+    if (w < RES_MIN || h < RES_MIN || w > RES_MAX || h > RES_MAX) {
+      alert('分辨率超出范围：宽高需在 ' + RES_MIN + '–' + RES_MAX + ' 像素之间');
+      syncResField(currentScreen());
+      return;
+    }
+    var s = currentScreen();
+    if (s.w === w && s.h === h) { syncResField(s); return; }
+    s.w = w;
+    s.h = h;
+    pushHistory();
+    renderAll();
+    syncResField(s);
+  }
+
+  /**
+   * 「示例」在两个内置工程之间轮换。启动时已经自动展示 glass-panel，
+   * 所以第一次点击切到 smart-home，再点切回来 —— 不用弹菜单也能都看得到。
+   */
+  var DEMO_KEYS = ['glass-panel', 'smart-home'];
 
   function loadDemo() {
     var demos = global.LV_DEMOS || {};
-    var doc = demos['smart-home'];
-    if (!doc) { alert('示例文件缺失（demos/smart-home.js）'); return; }
-    var ok = !state.doc.screens[0].root.children.length ||
-      confirm('载入示例会替换当前设计，且不能撤销。\n继续前请先"保存"导出你现在的工程。');
+    var keys = DEMO_KEYS.filter(function (k) { return demos[k]; });
+    if (!keys.length) { alert('示例文件缺失（demos/*.js）'); return; }
+    var next = keys[(keys.indexOf(state.demoKey) + 1) % keys.length];
+    /* 当前就是没动过的内置示例时，直接切；用户改过或读进来的工程才要确认 */
+    var pristine = !!state.demoKey && !state.history.canUndo();
+    var ok = pristine ||
+      confirm('切换示例会替换当前设计，且不能撤销。\n继续前请先"保存"导出你现在的工程。');
     if (!ok) return;
-    applyDoc(JSON.parse(JSON.stringify(doc)));
+    applyDoc(JSON.parse(JSON.stringify(demos[next])));
+    state.demoKey = next;
   }
 
   /*
@@ -2511,6 +2871,15 @@
     e.target.value = '';
   });
 
+  /* 导入图片：按钮触发文件选择，选完走 importImageFile */
+  document.getElementById('btn-import-img').addEventListener('click', function () {
+    document.getElementById('file-image').click();
+  });
+  document.getElementById('file-image').addEventListener('change', function (e) {
+    if (e.target.files[0]) importImageFile(e.target.files[0]);
+    e.target.value = '';
+  });
+
   /* 方向按"行在列表里的位置"来：上 = 往上走一行，与拖拽一致 */
   document.getElementById('btn-layer-up').addEventListener('click', function () { moveLayer(-1); });
   document.getElementById('btn-layer-down').addEventListener('click', function () { moveLayer(1); });
@@ -2578,9 +2947,11 @@
 
   document.getElementById('btn-style-new').addEventListener('click', newStyle);
 
+  document.getElementById('btn-export-c').addEventListener('click', exportC);
+
   document.getElementById('btn-code').addEventListener('click', function () {
     appEl.classList.toggle('coder-open');
-    if (appEl.classList.contains('coder-open')) renderCodeBody();
+    if (appEl.classList.contains('coder-open')) { renderCodeBody(); loadFontTabs(); }
   });
   document.getElementById('btn-close-code').addEventListener('click', function () {
     appEl.classList.remove('coder-open');
@@ -2601,13 +2972,13 @@
     }
   });
 
-  document.getElementById('sel-res').addEventListener('change', function (e) {
-    var parts = e.target.value.split('x');
-    var s = currentScreen();
-    s.w = Number(parts[0]);
-    s.h = Number(parts[1]);
-    pushHistory();
-    renderAll();
+  ['res-w', 'res-h'].forEach(function (id) {
+    var input = document.getElementById(id);
+    input.addEventListener('change', applyResolution);
+    input.addEventListener('keydown', function (e) {
+      /* number 输入框按回车不一定触发 change，显式 blur 保证生效 */
+      if (e.key === 'Enter') { e.preventDefault(); input.blur(); }
+    });
   });
 
   document.addEventListener('keydown', function (e) {
@@ -2647,12 +3018,23 @@
 
   // ---------------------------------------------------------------- 启动
 
+  /*
+   * 打开编辑器直接展示「毛玻璃智能家居面板」，不用先点「示例」。
+   * 启动时 state.doc 永远是 IR.newDoc() 那份种子工程（没有持久化），
+   * 所以这里无条件替换；用户之后「读取」自己的工程不受影响。
+   */
+  if (global.LV_DEMOS && global.LV_DEMOS['glass-panel']) {
+    applyDoc(JSON.parse(JSON.stringify(global.LV_DEMOS['glass-panel'])));
+    state.demoKey = 'glass-panel';
+  }
+
   state.history.reset(state.doc);
   buildPalette();
-  state.selectedId = state.doc.screens[0].root.children[0]
-    ? state.doc.screens[0].root.children[0].id : null;
+  /* 不预选任何对象：示例载入后画布上不该平白多一个选中框 */
+  state.selectedId = null;
   state.tabKey = 'screen:' + state.activeScreenId;
   renderAll();
+  loadFontTabs();          /* 服务在的话，把字体页签异步补进代码面板 */
   layoutStage();
   setZoom(100);
   centerStage();

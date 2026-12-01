@@ -134,6 +134,10 @@ typedef struct {
 lv_obj_t * lv_event_get_target_obj(lv_event_t * e);
 
 /* ---- 字体（真实工程里由 LV_FONT_MONTSERRAT_xx 决定是否存在） ---- */
+/* LVGL 9.5 里 LV_FONT_DECLARE(x) 展开成 extern const lv_font_t x; */
+#ifndef LV_FONT_DECLARE
+#define LV_FONT_DECLARE(name) extern const lv_font_t name;
+#endif
 extern const lv_font_t lv_font_montserrat_14;
 extern const lv_font_t lv_font_montserrat_16;
 extern const lv_font_t lv_font_montserrat_20;

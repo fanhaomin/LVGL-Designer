@@ -321,6 +321,70 @@
     return el.querySelector('svg');
   }
 
+  /* 当前文档的图片资源：lv_image_set_src 只拿到符号名，像素得从这里取 */
+  var currentAssets = {};
+  /* 符号名 -> 资源：资源键 img_xxx 生成符号 ui_img_xxx（见 commands.assetVar），
+   * 查找必须按同一条规则走，否则 "img_bg" 这类带前缀的名字会查不到 */
+  var assetsBySymbol = {};
+
+  function refreshAssetMap(assets) {
+    assetsBySymbol = {};
+    Object.keys(assets || {}).forEach(function (k) {
+      assetsBySymbol['ui_img_' + k.replace(/^img_/, '')] = assets[k];
+    });
+  }
+
+  /**
+   * 把资源的字节数组还原成一张带透明的位图，作为 DOM 元素的背景。
+   * RGB565 是不透明底图；ARGB8888 是图标（B,G,R,A，见 LVGL 的 lv_color32_t）。
+   * 画布以前只显示资源名文字，导入了真实图标也看不见 —— 这里补上真正的渲染。
+   */
+  /* px 数组 -> dataURL 缓存：整屏背景 23 万像素，重复渲染不重算。
+   * 键是数组引用，数组被替换（重新导入图片）时自然失效重算 */
+  var assetUrlCache = new Map();
+
+  function paintAsset(el, asset) {
+    var w = Math.max(1, Math.round(asset.w || 1));
+    var h = Math.max(1, Math.round(asset.h || 1));
+    var px = asset.px;
+    var url = assetUrlCache.get(px);
+    if (!url) {
+      var c = document.createElement('canvas');
+      c.width = w;
+      c.height = h;
+      var ctx = c.getContext('2d');
+      var img = ctx.createImageData(w, h);
+      var d = img.data;
+      var i, o, v;
+      if (asset.cf === 'ARGB8888') {
+        for (i = 0; i < w * h; i++) {
+          o = i * 4;
+          d[o] = px[o + 2];       /* R */
+          d[o + 1] = px[o + 1];   /* G */
+          d[o + 2] = px[o];       /* B */
+          d[o + 3] = px[o + 3];   /* A */
+        }
+      } else {
+        for (i = 0; i < w * h; i++) {
+          v = (px[i * 2 + 1] << 8) | px[i * 2];
+          d[i * 4] = ((v >> 11) & 31) * 255 / 31;
+          d[i * 4 + 1] = ((v >> 5) & 63) * 255 / 63;
+          d[i * 4 + 2] = (v & 31) * 255 / 31;
+          d[i * 4 + 3] = 255;
+        }
+      }
+      ctx.putImageData(img, 0, 0);
+      url = 'url(' + c.toDataURL() + ')';
+      if (assetUrlCache.size > 8) assetUrlCache.clear();
+      assetUrlCache.set(px, url);
+    }
+    el.textContent = '';
+    el.style.backgroundImage = url;
+    el.style.backgroundSize = '100% 100%';
+    el.style.backgroundPosition = 'center';
+    el.style.backgroundRepeat = 'no-repeat';
+  }
+
   function drawChart(el) {
     var svg = svgOf(el);
     if (!svg) return;
@@ -361,6 +425,14 @@
   function drawLine(el) {
     var svg = svgOf(el);
     if (!svg || !el._pts) return;
+    /*
+     * svg 原本写死 viewBox="0 0 100 100"，于是 points 里的像素坐标被当成
+     * 百分比、line_width 也被压成 1/100 —— 画布上的细线几乎看不见，和 C 侧
+     * lv_line_set_points 的像素语义完全对不上。这里改成跟对象同尺寸。
+     */
+    var w = parseFloat(el.style.width) || 100;
+    var h = parseFloat(el.style.height) || 100;
+    svg.setAttribute('viewBox', '0 0 ' + w + ' ' + h);
     var pl = svg.querySelector('polyline');
     pl.setAttribute('points', el._pts.map(function (p) { return p[0] + ',' + p[1]; }).join(' '));
     if (el._lcol) pl.setAttribute('stroke', el._lcol);
@@ -469,6 +541,8 @@
     'lv_obj_set_size': function (el, a) {
       el.style.width = a[0].v + 'px';
       el.style.height = a[1].v + 'px';
+      /* 尺寸可能晚于 points 到达，补一次让 viewBox 跟上 */
+      if (svgOf(el)) drawLine(el);
     },
 
     'lv_obj_set_style_bg_color': function (el, a) {
@@ -738,16 +812,19 @@
     /* ---------------- 图片 ---------------- */
 
     'lv_image_set_src': function (el, a) {
-      /*
-       * 收到的是 C 侧真实参数：&ui_img_logo（lv_image_dsc_t 指针）。
-       * 画布只关心是哪个资源，把符号名前缀剥掉显示。
-       */
+      /* 收到的是 C 侧真实参数：&ui_img_<name>（lv_image_dsc_t 指针） */
       var ref = String(a[0].v == null ? '' : a[0].v);
       var sym = ref.replace(/^&/, '');
       var name = sym.replace(/^ui_img_/, '');
       el.dataset.img = name;
-      el.textContent = name || '（无资源）';
       el.title = 'lv_image_set_src(obj, ' + ref + ')';
+      var asset = assetsBySymbol[sym] || currentAssets[name];
+      if (asset && asset.px && asset.px.length) {
+        paintAsset(el, asset);
+      } else {
+        /* 没导入真实像素：保留原来的占位提示 */
+        el.textContent = name || '（无资源）';
+      }
     },
 
     'lv_imagebutton_set_src': function (el, a) {
@@ -1055,6 +1132,8 @@
   // ---------------------------------------------------------------- 执行
 
   function render(ops, screenEl, doc, screen) {
+    currentAssets = (doc && doc.assets) || {};
+    refreshAssetMap(currentAssets);
     screenEl.innerHTML = '';
     screenEl.removeAttribute('style');
     screenEl.style.width = screen.w + 'px';

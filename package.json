@@ -12,5 +12,8 @@
   },
   "devDependencies": {
     "lv_font_conv": "^1.5.3"
+  },
+  "dependencies": {
+    "jpeg-js": "^0.4.4"
   }
 }

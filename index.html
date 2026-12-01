@@ -24,6 +24,7 @@
     <symbol id="i-copy" viewBox="0 0 24 24"><rect x="9" y="9" width="12" height="12" rx="2.6"/><path d="M5.5 15.2A2.2 2.2 0 0 1 3 13V5.2A2.2 2.2 0 0 1 5.2 3H13a2.2 2.2 0 0 1 2.2 2.2"/></symbol>
     <symbol id="i-trash" viewBox="0 0 24 24"><path d="M4 6.2h16"/><path d="M9.2 6.2V4.6A1.6 1.6 0 0 1 10.8 3h2.4a1.6 1.6 0 0 1 1.6 1.6v1.6"/><path d="m6.6 6.2.85 13A2 2 0 0 0 9.45 21h5.1a2 2 0 0 0 2-1.8l.85-13"/><path d="M10.4 10.6v6.2M13.6 10.6v6.2"/></symbol>
     <symbol id="i-save" viewBox="0 0 24 24"><path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h10.4L21 8.6V19a2 2 0 0 1-2 2Z"/><path d="M8.2 21v-6.6h7.6V21"/><path d="M8.2 3.4v4.8h6.6"/></symbol>
+    <symbol id="i-image" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2.5"/><circle cx="8.6" cy="9.4" r="1.7"/><path d="m3 16.5 4.6-4.2 3.9 3.4 4.1-4.4L21 16"/></symbol>
     <symbol id="i-open" viewBox="0 0 24 24"><path d="M3 7.5A2.5 2.5 0 0 1 5.5 5h3.1l2 2.6h7.9A2.5 2.5 0 0 1 21 10.1v7.4A2.5 2.5 0 0 1 18.5 20h-13A2.5 2.5 0 0 1 3 17.5Z"/></symbol>
     <symbol id="i-code" viewBox="0 0 24 24"><path d="m9.2 8.4-3.8 3.6 3.8 3.6"/><path d="m14.8 8.4 3.8 3.6-3.8 3.6"/></symbol>
     <symbol id="i-monitor" viewBox="0 0 24 24"><rect x="2.6" y="4" width="18.8" height="13" rx="2.4"/><path d="M9 20.6h6M12 17v3.6"/></symbol>
@@ -122,21 +123,17 @@
 
       <span class="sep"></span>
 
-      <label class="res-field" title="当前页面分辨率">
+      <div class="res-field" title="当前页面分辨率：直接输入宽高，按回车或离开输入框生效（16–4096 px）">
         <svg class="ico"><use href="#i-monitor"/></svg>
-        <select id="sel-res">
-          <option value="480x320">480 × 320</option>
-          <option value="320x240">320 × 240</option>
-          <option value="800x480">800 × 480</option>
-          <option value="240x240">240 × 240</option>
-          <option value="960x600">960 × 600</option>
-          <option value="1024x600">1024 × 600</option>
-        </select>
-      </label>
+        <input id="res-w" class="res-input" type="number" min="16" max="4096" step="1" value="480" aria-label="屏幕宽度（像素）">
+        <span class="res-x">×</span>
+        <input id="res-h" class="res-input" type="number" min="16" max="4096" step="1" value="320" aria-label="屏幕高度（像素）">
+        <span class="res-unit">px</span>
+      </div>
     </div>
 
     <div class="actions">
-      <button class="tbtn" id="btn-demo" title="载入示例工程：智能家居面板">
+      <button class="tbtn" id="btn-demo" title="切换示例工程：毛玻璃智能家居面板（480×480）／深色智能家居面板（960×600）">
         <svg class="ico"><use href="#i-spark"/></svg><span>示例</span>
       </button>
       <button class="tbtn" id="btn-build" title="把当前页面编译成可执行文件（只编译，不运行）&#10;编译产物会被「运行」直接复用">
@@ -148,10 +145,17 @@
       <button class="tbtn" id="btn-save" title="导出工程 JSON">
         <svg class="ico"><use href="#i-save"/></svg><span>保存</span>
       </button>
+      <button class="tbtn" id="btn-export-c" title="把生成的全部 C/H 文件写入一个文件夹（不支持选文件夹的浏览器会下载 ZIP）">
+        <svg class="ico"><use href="#i-code"/></svg><span>导出 C</span>
+      </button>
+      <button class="tbtn" id="btn-import-img" title="导入图片（jpg/png 等）作为资源：自动转成 RGB565 / ARGB8888 点阵，可在图片控件的资源下拉里选用">
+        <svg class="ico"><use href="#i-image"/></svg><span>导入图片</span>
+      </button>
       <button class="tbtn" id="btn-load" title="导入工程 JSON">
         <svg class="ico"><use href="#i-open"/></svg><span>读取</span>
       </button>
       <input type="file" id="file-load" accept=".json" hidden>
+      <input type="file" id="file-image" accept="image/*" hidden>
       <button class="tbtn primary" id="btn-code" title="查看生成的 LVGL C 代码">
         <svg class="ico"><use href="#i-code"/></svg><span>查看代码</span>
       </button>
@@ -309,6 +313,7 @@
 <script src="js/codegen.js"></script>
 <!-- 示例工程：用 <script> 而不是 fetch，file:// 直接打开也能载入 -->
 <script src="demos/smart-home.js"></script>
+<script src="demos/glass-panel.js"></script>
 <script src="js/app.js"></script>
 </body>
 </html>
