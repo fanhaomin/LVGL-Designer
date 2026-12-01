@@ -37,7 +37,23 @@ const FONT_CANDIDATES = [
   '/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc'
 ];
 
-function pickFont() {
+/*
+ * 用户可选的字体源（编辑器「字体」弹窗）。每个家族单独给候选文件列表，
+ * 本机找不到就回退 FONT_CANDIDATES —— 报错打断流程不如退回默认。
+ * 注意 lv_font_conv 不支持 .ttc 集合格式，只认 .ttf：雅黑/宋体在
+ * Win10 上是 .ttc，选了会静默回退，所以默认只列 .ttf 的家族。
+ */
+const FONT_FAMILIES = {
+  simhei: ['C:/Windows/Fonts/simhei.ttf'],
+  msyh: ['C:/Windows/Fonts/msyh.ttf'],
+  simkai: ['C:/Windows/Fonts/simkai.ttf'],
+  simfang: ['C:/Windows/Fonts/simfang.ttf'],
+  dengxian: ['C:/Windows/Fonts/Deng.ttf']
+};
+
+function pickFont(family) {
+  const list = (family && FONT_FAMILIES[family]) || [];
+  for (const f of list) if (fs.existsSync(f)) return f;
   for (const f of FONT_CANDIDATES) if (fs.existsSync(f)) return f;
   return null;
 }
@@ -77,21 +93,38 @@ function run(args) {
  * 生成字体。字符集没变就直接复用上次的产物。
  * @returns {Promise<{files:string[], chars:number, cached:boolean, font:string}>}
  */
+/**
+ * 字号清洗：非数字/越界/重复都挡掉，缺省回到 14/16/20。
+ * 上限 8 个 —— 单片机 Flash 不是无限的，字号堆多了 .c 会失控。
+ */
+function sanitizeSizes(list) {
+  if (!Array.isArray(list)) return [14, 16, 20];
+  const out = [];
+  for (const v of list) {
+    const n = Math.round(Number(v));
+    if (Number.isFinite(n) && n >= 8 && n <= 96 && out.indexOf(n) < 0) out.push(n);
+  }
+  out.sort((a, b) => a - b);
+  return out.length ? out.slice(0, 8) : [14, 16, 20];
+}
+
 async function buildFonts(doc, outDir, scale) {
   outDir = outDir || path.join(SIM, 'work');
   fs.mkdirSync(outDir, { recursive: true });
 
   const k = Math.max(1, Math.round(scale || 1));
 
+  /* 字体源 / 字号来自工程设置（编辑器「字体」弹窗），缺省 黑体 + 14/16/20 */
+  const settings = (doc && doc.settings) || {};
+  const family = typeof settings.fontFamily === 'string' ? settings.fontFamily : '';
+  const sizes = sanitizeSizes(settings.fontSizes).map((s) => s * k);
+
   const chars = collectChars(doc);
-  /* 倍率进签名：同字符集、不同倍率是两份完全不同的字形，不能互相复用 */
-  /* 倍率、色阶、字符集 —— 任何一项变了都是另一份字形，不能互相复用 */
+  /* 家族、字号列表、倍率、色阶、字符集 —— 任何一项变了都是另一份字形 */
   const sig = crypto.createHash('sha1')
-    .update(k + ':' + BPP + ':' + chars.join('')).digest('hex').slice(0, 12);
+    .update(k + ':' + BPP + ':' + family + ':' + sizes.join(',') + ':' + chars.join('')).digest('hex').slice(0, 12);
   const stampFile = path.join(outDir, '.fontstamp');
 
-  /* 与编辑器可选的 cjk14/cjk16/cjk20 对应；2× 时就是 cjk28/cjk32/cjk40 */
-  const sizes = [14, 16, 20].map((s) => s * k);
   const files = sizes.map((s) => path.join(outDir, 'ui_font_cjk' + s + '.c'));
 
   if (fs.existsSync(stampFile) && fs.readFileSync(stampFile, 'utf8') === sig &&
@@ -99,7 +132,7 @@ async function buildFonts(doc, outDir, scale) {
     return { files, chars: chars.length, sizes, cached: true, font: null };
   }
 
-  const ttf = pickFont();
+  const ttf = pickFont(family);
   if (!ttf) throw new Error('找不到可用的中文字体（试过 ' + FONT_CANDIDATES.join(', ') + '）');
 
   for (let i = 0; i < sizes.length; i++) {

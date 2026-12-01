@@ -151,6 +151,9 @@
       <button class="tbtn" id="btn-assets" title="图片资源管理：导入（起名）、改名、删除、插入画布。生成的资源会进 ui_assets.c">
         <svg class="ico"><use href="#i-image"/></svg><span>图片资源</span>
       </button>
+      <button class="tbtn" id="btn-font" title="中文字体：选字体源（黑体/雅黑/宋体…）、自定义字号。字库按用到的字现生成，导出时带上">
+        <svg class="ico"><use href="#i-spark"/></svg><span>字体</span>
+      </button>
       <button class="tbtn" id="btn-load" title="导入工程 JSON">
         <svg class="ico"><use href="#i-open"/></svg><span>读取</span>
       </button>
@@ -315,6 +318,45 @@
       </button>
     </header>
     <div class="assets-body" id="assets-body"></div>
+  </div>
+</div>
+
+<!--
+  中文字体设置。字体源与字号存在 doc.settings 里，服务端按它生成
+  ui_font_cjk<字号>.c（只含工程里实际用到的字）。改完保存即重新生成。
+-->
+<div class="sim-modal" id="font-modal" hidden>
+  <div class="sim-box assets-box font-box" role="dialog" aria-label="中文字体设置">
+    <header class="sim-head">
+      <svg class="ico"><use href="#i-spark"/></svg>
+      <strong>中文字体</strong>
+      <span class="sim-meta" id="font-meta"></span>
+      <button class="mini sim-x" id="btn-font-close" title="关闭（Esc）" aria-label="关闭">
+        <svg class="ico"><use href="#i-x"/></svg>
+      </button>
+    </header>
+    <div class="assets-body font-body">
+      <div class="field">
+        <label>字体源</label>
+        <select id="font-family">
+          <option value="simhei">黑体 SimHei（默认，最像 UI 字）</option>
+          <option value="msyh">微软雅黑（本机需有 msyh.ttf，否则回退黑体）</option>
+          <option value="simkai">楷体 KaiTi</option>
+          <option value="simfang">仿宋 FangSong</option>
+          <option value="dengxian">等线 DengXian</option>
+        </select>
+      </div>
+      <div class="field">
+        <label>字号</label>
+        <input type="text" id="font-sizes-input" placeholder="14, 16, 20">
+      </div>
+      <p class="font-note">
+        字号用逗号分隔（8–96，最多 8 个），每个字号生成一个 ui_font_cjk&lt;字号&gt;.c；
+        控件的 text_font 下拉会跟着这里变。字库只包含工程里实际用到的字 +
+        ASCII，不是整个中文字库。字体源在本机找不到（或只有 .ttc 格式）时自动回退黑体。
+      </p>
+      <button class="wide-btn" id="btn-font-save">保存并重新生成字库</button>
+    </div>
   </div>
 </div>
 

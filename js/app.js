@@ -1265,16 +1265,24 @@
         renderTabs();
       });
       ctrl.appendChild(input);
-      if (!document.getElementById('font-sizes')) {
-        var dl = el('datalist');
+      /* text_font 的可选档位：前几个是 montserrat（纯西文，LVGL 内置），
+         cjk 开头的是按工程设置生成的中文字体点阵 —— 「字体」弹窗改了字号要跟着重建 */
+      var st = state.doc.settings || {};
+      var cjkSizes = Array.isArray(st.fontSizes) ? st.fontSizes : [14, 16, 20];
+      var sizesKey = cjkSizes.join(',');
+      var dl = document.getElementById('font-sizes');
+      if (!dl || dl.dataset.sizes !== sizesKey) {
+        if (dl) dl.remove();
+        dl = el('datalist');
         dl.id = 'font-sizes';
-        /* 前三个是 montserrat（纯西文），后三个是为中文生成的点阵字体。
-           不列出来用户根本不知道有 cjkNN 这回事，只能靠猜。 */
-        ['14', '16', '20', '24', '28', 'cjk14', 'cjk16', 'cjk20'].forEach(function (v) {
-          var o = el('option');
-          o.value = v;
-          dl.appendChild(o);
-        });
+        dl.dataset.sizes = sizesKey;
+        /* 不列出来用户根本不知道有 cjkNN 这回事，只能靠猜 */
+        ['14', '16', '20', '24', '28'].concat(cjkSizes.map(function (s) { return 'cjk' + s; }))
+          .forEach(function (v) {
+            var o = el('option');
+            o.value = v;
+            dl.appendChild(o);
+          });
         inspectorEl.appendChild(dl);
       }
 
@@ -1780,6 +1788,11 @@
         }
       }
       state.fontRaw = next;
+      /* j.font 有值 = 这次真的重新生成了（字符集/字体源/字号有变化） */
+      if (j.font) {
+        toast('字库已生成：' + String(j.font).split(/[\\\/]/).pop() +
+          '（' + Object.keys(next).length + ' 个字号文件）', 'ok');
+      }
       if (changed) { renderCodeBody(); renderTabs(); }
     } catch (e) {
       /* 没服务/生成失败：代码面板保持不含字体页签，导出按钮会另行告警 */
@@ -2180,6 +2193,55 @@
       assetsModalEl.hidden = true;
       pendingAsset = null;
     }
+  }
+
+  /* ---------------------------------------------------------------- 字体设置 */
+
+  var fontModalEl = null;
+
+  function openFontModal() {
+    fontModalEl = document.getElementById('font-modal');
+    var st = state.doc.settings || {};
+    var sel = document.getElementById('font-family');
+    sel.value = st.fontFamily || 'simhei';
+    if (sel.selectedIndex < 0) sel.value = 'simhei';   /* 值不在列表里就回默认 */
+    document.getElementById('font-sizes-input').value =
+      Array.isArray(st.fontSizes) ? st.fontSizes.join(', ') : '14, 16, 20';
+    fontModalEl.hidden = false;
+  }
+
+  function closeFontModal() {
+    if (fontModalEl) fontModalEl.hidden = true;
+  }
+
+  /**
+   * 保存字体源与字号到 doc.settings。服务端按它重新生成 ui_font_cjk<字号>.c，
+   * 控件 text_font 的 cjk 可选值、ui.h 的 LV_FONT_DECLARE 都自动跟着变。
+   */
+  function saveFontSettings() {
+    var fam = document.getElementById('font-family').value;
+    var uniq = [];
+    document.getElementById('font-sizes-input').value
+      .split(/[,，\s]+/)                                /* 全角逗号、空格也认 */
+      .forEach(function (v) {
+        var n = Math.round(Number(v));
+        if (n >= 8 && n <= 96 && uniq.indexOf(n) < 0) uniq.push(n);
+      });
+    uniq.sort(function (a, b) { return a - b; });
+    if (!uniq.length) {
+      toast('字号要填 8–96 的数字，例如：14, 16, 20', 'warn');
+      return;
+    }
+    if (uniq.length > 8) uniq = uniq.slice(0, 8);
+
+    state.doc.settings = state.doc.settings || {};
+    state.doc.settings.fontFamily = fam;
+    state.doc.settings.fontSizes = uniq;
+    pushHistory();
+    closeFontModal();
+    toast('字体设置已保存，字库重新生成中…（需本机服务 npm start）', 'ok');
+    renderInspector();      /* text_font 下拉的字号档位要跟着变 */
+    loadFontTabs();
   }
 
   /**
@@ -3157,10 +3219,12 @@
   document.addEventListener('keydown', function (e) {
     if (e.key === 'Escape' && !simModal.hidden) simClose();
     if (e.key === 'Escape' && assetsModalEl && !assetsModalEl.hidden) closeAssetsModal();
+    if (e.key === 'Escape' && fontModalEl && !fontModalEl.hidden) closeFontModal();
   });
   /* 点弹窗遮罩空白处也能关掉资源面板 */
   document.addEventListener('click', function (e) {
     if (assetsModalEl && !assetsModalEl.hidden && e.target === assetsModalEl) closeAssetsModal();
+    if (fontModalEl && !fontModalEl.hidden && e.target === fontModalEl) closeFontModal();
   });
   document.getElementById('btn-load').addEventListener('click', function () {
     document.getElementById('file-load').click();
@@ -3172,6 +3236,9 @@
 
   /* 图片资源管理：顶栏入口打开面板，面板内「导入图片」选文件 */
   document.getElementById('btn-assets').addEventListener('click', openAssetsModal);
+  document.getElementById('btn-font').addEventListener('click', openFontModal);
+  document.getElementById('btn-font-close').addEventListener('click', closeFontModal);
+  document.getElementById('btn-font-save').addEventListener('click', saveFontSettings);
   document.getElementById('btn-assets-close').addEventListener('click', closeAssetsModal);
   document.getElementById('btn-asset-import').addEventListener('click', function () {
     document.getElementById('file-image').click();

@@ -31,7 +31,7 @@ function noteText(info) {
     '  ui_theme.c        共享样式',
     '  ui_assets.c       图片资源',
     '  ui_events.c       事件回调模板；若文件夹里已有同名文件，导出时会保留你的版本',
-    '  ui_font_cjk*.c    中文字体点阵（14 / 16 / 20 px）',
+    '  ui_font_cjk*.c    中文字体点阵（按工程设置的字号生成）',
     '',
     '字体说明：',
     '  - 由 lv_font_conv 按本工程实际用到的 ' + info.chars + ' 个非 ASCII 字符生成，',

@@ -269,6 +269,15 @@
        */
       assets: {
         img_logo: { w: 8, h: 8, px: null, color: '#3A4252' }
+      },
+
+      /*
+       * 工程级设置：中文字体源与字号档位。
+       * 服务端按这里生成 ui_font_cjk<字号>.c，控件 text_font 的可选值也跟着它走。
+       */
+      settings: {
+        fontFamily: 'simhei',
+        fontSizes: [14, 16, 20]
       }
     };
   }
@@ -296,6 +305,8 @@
 
   /** 兼容 v1 文档（单屏幕） */
   function migrate(doc) {
+    /* settings 是后来加的：老工程 JSON 没有这字段，补默认值（不覆盖已有值） */
+    doc.settings = doc.settings || { fontFamily: 'simhei', fontSizes: [14, 16, 20] };
     if (doc.screens) return doc;
     if (doc.root && doc.screen) {
       doc.screens = [{

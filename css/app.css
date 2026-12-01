@@ -1582,6 +1582,28 @@ button.s-del .ico { width: 12px; height: 12px; stroke-width: 2; }
   line-height: 1.7;
   color: var(--ink-4);
 }
+
+/* ---- 字体设置弹窗 ---- */
+.font-box { width: min(460px, 100%); }
+.font-body .field { grid-template-columns: 62px minmax(0, 1fr); }
+.font-body select,
+.font-body input {
+  height: 30px;
+  padding: 0 8px;
+  border: 1px solid var(--border);
+  border-radius: var(--r-sm);
+  background: var(--surface-2);
+  color: var(--ink);
+  font: inherit;
+  font-size: 12.5px;
+  width: 100%;
+}
+.font-note {
+  margin: 4px 0 0;
+  font-size: 11.5px;
+  line-height: 1.7;
+  color: var(--ink-4);
+}
 /* 待命名的导入行 */
 .asset-import {
   display: flex;
