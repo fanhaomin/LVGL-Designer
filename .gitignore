@@ -1,0 +1,34 @@
+# ---- 依赖 ----
+# package-lock.json 已锁定版本，clone 后 npm install 即可恢复
+node_modules/
+
+# ---- 构建产物 ----
+# sim/build.js 生成的 .o / liblvgl.a / sim.exe，以及每次出图的中间文件
+sim/obj/
+sim/bin/
+sim/work/
+sim/out.bmp
+_build/
+_shot.png
+
+# ---- LVGL 源码压缩包 ----
+# 工程真正引用的是解压后的 vendor/lvgl-9.5.0/（-I 和 collectLvgl 都指向它）。
+# 这两个 tarball 共约 180MB，其中一个还接近 GitHub 100MB 单文件上限，
+# clone 下来只会重复占空间。
+vendor/*.tar.gz
+
+# LVGL 发行包里与构建无关的部分：构建只编 src/（见 sim/build.js 的 collectLvgl），
+# 字体用系统字体（见 sim/font.js），这些目录只为省仓库体积 —— 磁盘上保留不删。
+# 需要完整发行版时解压 vendor/lvgl-9.5.0.tar.gz 即可。
+vendor/lvgl-9.5.0/tests/
+vendor/lvgl-9.5.0/docs/
+vendor/lvgl-9.5.0/examples/
+vendor/lvgl-9.5.0/demos/
+vendor/lvgl-9.5.0/env_support/
+vendor/lvgl-9.5.0/scripts/
+vendor/lvgl-9.5.0/zephyr/
+
+# ---- 一次性调试截图 ----
+# shots/ 下不带下划线的是正式效果图（README 有引用），下划线开头的是
+# 排查问题时随手截的，不具保留价值。
+shots/_*

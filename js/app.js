@@ -1,0 +1,2678 @@
+/**
+ * app.js — 编辑器外壳
+ *
+ * 只做三件事：把 UI 事件翻译成对 IR 的修改、把 IR 交给 commands.js 编译、
+ * 把编译结果同时喂给画布与代码面板。它自己不做任何"渲染"或"生成"。
+ */
+(function (global) {
+  'use strict';
+
+  var LV = global.LV;
+  var IR = LV.IR;
+
+  /*
+   * 画布是"所有页面平铺"，所以没有唯一的 #screen —— 每个 board 里各有一个。
+   * screenEl 一直指向**当前活动那一页**的 .screen，坐标换算、命中判断都用它；
+   * boardEls 记住每一页的 DOM，重建时按 screenId 取。
+   */
+  var screenEl = null;
+  var boardsEl = document.getElementById('boards');
+  var boardEls = {};
+  var deviceEl = boardsEl;      /* 缩放作用在整排画板上，不再有单个设备外壳 */
+  var deviceMeta = document.getElementById('device-meta');
+  var paletteEl = document.getElementById('palette');
+  var treeEl = document.getElementById('tree');
+  var stylesEl = document.getElementById('styles');
+  var pagesEl = document.getElementById('pages');
+  var inspectorEl = document.getElementById('inspector');
+  var inspectorName = document.getElementById('inspector-name');
+  var codeEl = document.getElementById('code');
+  var tabsEl = document.getElementById('code-tabs');
+  var opsCount = document.getElementById('ops-count');
+  var appEl = document.getElementById('app');
+
+  var TRIGGERS = [
+    'LV_EVENT_CLICKED',
+    'LV_EVENT_VALUE_CHANGED',
+    'LV_EVENT_PRESSED',
+    'LV_EVENT_RELEASED',
+    'LV_EVENT_LONG_PRESSED',
+    'LV_EVENT_READY',
+    'LV_EVENT_CANCEL'
+  ];
+
+  var state = {
+    doc: IR.newDoc(480, 320),
+    history: new IR.History(80),
+    selectedId: null,
+    styleEdit: null,
+    screenOps: {},
+    activeScreenId: null,
+    tabKey: null,
+    raw: {},
+    propSearch: '',
+    propShowAll: false,
+    propOpen: {},
+    palQuery: '',
+    zoom: 100
+  };
+  state.activeScreenId = state.doc.activeScreenId;
+
+  // ---------------------------------------------------------------- 基础
+
+  function el(tag, cls, text) {
+    var e = document.createElement(tag);
+    if (cls) e.className = cls;
+    if (text != null) e.textContent = text;
+    return e;
+  }
+
+  /**
+   * 造一个 <svg><use href="#id"></svg>。
+   * 图标全在 index.html 的精灵里，这里只负责引用 —— 不引外链，
+   * 所以 file:// 直接打开也不会掉图。
+   */
+  var SVGNS = 'http://www.w3.org/2000/svg';
+  function icon(id, cls) {
+    var svg = document.createElementNS(SVGNS, 'svg');
+    svg.setAttribute('class', 'ico' + (cls ? ' ' + cls : ''));
+    var use = document.createElementNS(SVGNS, 'use');
+    use.setAttribute('href', '#' + id);
+    svg.appendChild(use);
+    return svg;
+  }
+
+  /** 控件对应的图标 id，查不到就退成"容器" */
+  function widgetIcon(type) {
+    return (LV.WICON && LV.WICON[type]) || 'w-obj';
+  }
+
+  function esc(s) {
+    return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  }
+
+  function hlC(src) {
+    return esc(src)
+      .replace(/(\/\*[\s\S]*?\*\/|\/\/[^\n]*)/g, '<span class="c">$1</span>')
+      .replace(/(&quot;[^&]*?&quot;)/g, '<span class="s">$1</span>')
+      .replace(/\b(lv_obj_t|lv_style_t|lv_event_t|void|int|static|const|NULL)\b/g, '<span class="k">$1</span>')
+      .replace(/\b(0x[0-9A-Fa-f]+)\b/g, '<span class="n">$1</span>')
+      .replace(/\b(lv_[a-z0-9_]+)\b/g, '<span class="f">$1</span>');
+  }
+
+  function currentScreen() {
+    return IR.getScreen(state.doc, state.activeScreenId);
+  }
+
+  function pushHistory() {
+    state.history.push(state.doc);
+    syncToolbar();
+  }
+
+  function syncToolbar() {
+    document.getElementById('btn-undo').disabled = !state.history.canUndo();
+    document.getElementById('btn-redo').disabled = !state.history.canRedo();
+  }
+
+  // ---------------------------------------------------------------- 编译 + 渲染
+
+  function compileAll() {
+    var map = {};
+    state.doc.screens.forEach(function (s) {
+      map[s.id] = LV.Commands.build(state.doc, s.id);
+    });
+    state.screenOps = map;
+    return map;
+  }
+
+  /**
+   * 把所有页面铺到画布上。
+   *
+   * 全量重建，不做增量 diff：页面通常就两三个，每页几十个元素，
+   * 重建的代价远小于"增量同步出错、某一页停在旧状态"的排查成本。
+   * 选中态在重建后按 selectedId 重新标一遍，所以重建对用户是无感的。
+   */
+  function renderCanvas(only) {
+    /*
+     * 拖拽时每帧都全量重建所有画板会明显掉帧（每页几十个元素 × 页数）。
+     * 只重画正在动的那一块就够 —— 其它页的文档内容这一刻没变。
+     */
+    if (only && boardEls[only]) {
+      var one = IR.getScreen(state.doc, only);
+      var o = LV.Preview.render(state.screenOps[only] || [], boardEls[only].screen, state.doc, one);
+      Object.keys(o.elByNodeId).forEach(function (id) {
+        o.elByNodeId[id].classList.toggle('selected', id === state.selectedId);
+      });
+      boardEls[only].elByNodeId = o.elByNodeId;
+      return;
+    }
+
+    var ops = state.screenOps;
+    boardsEl.innerHTML = '';
+    boardEls = {};
+
+    state.doc.screens.forEach(function (s) {
+      var active = s.id === state.activeScreenId;
+
+      var board = el('div', 'board' + (active ? ' is-active' : ''));
+      board.dataset.screenId = s.id;
+
+      var head = el('div', 'board-head');
+      /*
+       * 页面名字就长在画板头上，不再在顶部另列一排。
+       * 名字跟着画板走，画板 8 个一行换行，名字自然也 8 个一行 ——
+       * 既不会往右顶出屏幕，也不用维护两套"当前页"状态。
+       * 它同时是可点的页签：.page-tab 还在，切页/测试脚本都不用改。
+       */
+      var tab = el('button', 'page-tab' + (active ? ' active' : ''), s.name);
+      tab.dataset.screenId = s.id;
+      tab.title = '切到 ' + s.name;
+      tab.addEventListener('click', function () { switchScreen(s.id); });
+      head.appendChild(tab);
+      head.appendChild(el('span', 'board-size', s.w + ' × ' + s.h));
+      board.appendChild(head);
+
+      var device = el('div', 'device');
+      var screen = el('div', 'screen');
+      device.appendChild(screen);
+      board.appendChild(device);
+      boardsEl.appendChild(board);
+
+      var out = LV.Preview.render(ops[s.id] || [], screen, state.doc, s);
+      Object.keys(out.elByNodeId).forEach(function (id) {
+        out.elByNodeId[id].classList.toggle('selected', active && id === state.selectedId);
+      });
+
+      boardEls[s.id] = { board: board, device: device, screen: screen, elByNodeId: out.elByNodeId };
+    });
+
+    applyZoom(state.zoom);
+    layoutBoards();
+    markActiveScreen();
+  }
+
+  /**
+   * 缩放只作用在画板内容上，不作用在画板标题上。
+   *
+   * 之前把 zoom 挂在整排画板上，25% 的时候画板名只有 3px —— 等于没有标题，
+   * 一屏十几个板根本分不清哪个是哪个。标题是"坐标"，不该跟着内容一起缩。
+   */
+  function applyZoom(pct) {
+    var k = pct / 100;
+    Object.keys(boardEls).forEach(function (id) {
+      boardEls[id].device.style.zoom = k;
+    });
+  }
+
+  /**
+   * 一行最多 8 块画板，超过就换行。
+   *
+   * 上限不是拍出来的：一排铺到十几块的时候，"适应窗口"会把 960 宽压到 8%，
+   * 字全糊；不压就得横向滚几千像素，滚过去就忘了自己在看哪一页。
+   * 8 个刚好是"全屏能一眼扫完"的量级，再多就该换行了。
+   *
+   * 用前 8 个页面的**实际宽度**算容器上限，而不是取最大值乘 8 ——
+   * 页面尺寸可以不一样（480 和 960 混着），取最大值会让窄页那边留一大片空白，
+   * 明明放得下第 9 个却硬换行了。
+   */
+  var PER_ROW = 8;
+  function layoutBoards() {
+    var sc = state.doc.screens;
+    var n = Math.min(PER_ROW, sc.length);
+    var k = state.zoom / 100;
+    var w = 0;
+    /* 用缩放后的宽度：zoom 会真的改变布局尺寸，按原尺寸算会留出一大片空 */
+    for (var i = 0; i < n; i++) w += Math.round(sc[i].w * k);
+    w += 56 * Math.max(0, n - 1) + 16;      /* 56 = 列间距，16 = .boards 左右内边距 */
+    boardsEl.style.maxWidth = w + 'px';
+  }
+
+  /**
+   * 给当前这一页的 .screen 挂上 id="screen"。
+   *
+   * 画布上现在同时有好几块 .screen，但"当前页"只有一个 —— id 必须唯一，
+   * 而工具脚本（drive/zoom-test/props-test）、书签、控制台里那句
+   * document.querySelector('#screen ...') 都还指望它存在。
+   * 与其改一圈调用方，不如让 id 跟着活动画板走。
+   */
+  function markActiveScreen() {
+    Object.keys(boardEls).forEach(function (k) { boardEls[k].screen.removeAttribute('id'); });
+    var cur = boardEls[state.activeScreenId];
+    if (cur) cur.screen.id = 'screen';
+    screenEl = cur ? cur.screen : null;
+  }
+
+  /**
+   * 换一页：只改"哪块是当前"，不重建画布。
+   * 重建会把刚点下去的那个元素换掉，pointerdown 后续的拖拽就断了。
+   */
+  function setActiveScreen(id) {
+    if (state.activeScreenId === id) return false;
+    state.activeScreenId = id;
+    state.doc.activeScreenId = id;
+    state.selectedId = null;
+    state.styleEdit = null;
+    state.tabKey = 'screen:' + id;
+
+    Object.keys(boardEls).forEach(function (k) {
+      boardEls[k].board.classList.toggle('is-active', k === id);
+    });
+    markActiveScreen();
+
+    var s = currentScreen();
+    syncResField(s);
+    deviceMeta.textContent = s.w + ' × ' + s.h;
+    renderPages();
+    renderTree();
+    renderStyles();
+    renderInspector();
+    renderTabs();
+    renderCodeBody();
+    syncToolbar();
+    return true;
+  }
+
+  function renderAll() {
+    compileAll();
+    renderCanvas();
+    renderPages();
+    renderTree();
+    renderStyles();
+    renderInspector();
+    renderTabs();
+    renderCodeBody();
+    syncToolbar();
+    deviceMeta.textContent = currentScreen().w + ' × ' + currentScreen().h;
+  }
+
+  // ---------------------------------------------------------------- 缩放
+  /*
+   * 用 CSS 的 zoom 而不是 transform:scale。
+   * 区别在布局：zoom 会让元素在文档流里真的占那么大，舞台的居中与滚动都还成立；
+   * transform 不参与布局，放大后会溢出到舞台外面且滚不到。
+   * 代价是坐标换算要说清楚：指针位移是"屏幕像素"，除以缩放比才是画布像素。
+   */
+
+  var ZOOM_STEPS = [25, 50, 75, 100, 125, 150, 200, 300];
+  var zoomValEl = document.getElementById('btn-zoom-reset');
+  var stageEl = document.getElementById('stage');
+  var stageInnerEl = document.querySelector('.stage-inner');
+
+  function syncZoomLabel() {
+    zoomValEl.textContent = state.zoom + '%';
+    zoomValEl.classList.toggle('off', state.zoom !== 100);
+  }
+
+  /**
+   * 把舞台的留白撑到"一个视口"那么大。
+   *
+   * 焦点缩放的前提是内容能在视口里被挪到任何位置。内容比视口小的时候，
+   * 靠布局居中会让 scroll 恒为 0，滚轮一缩就从中心长大，鼠标在右下角也没用。
+   * 所以居中的活儿交给滚动位置（centerStage），布局只负责给出足够的余量。
+   */
+  function layoutStage() {
+    var w = stageEl.clientWidth || 800;
+    var h = stageEl.clientHeight || 600;
+    stageInnerEl.style.setProperty('--stage-pad', (Math.max(w, h) + 48) + 'px');
+  }
+
+  /**
+   * 摆正视野：装得下就居中，装不下就回到内容左上角。
+   *
+   * 原来一律取"可滚动范围中点"。可 layoutStage 给的 --stage-pad 是每边约一个
+   * 视口，多画板平铺时内容比视口宽得多，中点就落在画板区的正中间 ——
+   * 19 页时首尾都看不见，看起来像被一直"往后顶"。
+   *
+   * 现在按内容尺寸分两种：
+   *   内容 < 视口：中点（留白对称，中点即居中，焦点缩放也需要这个滚动余量）
+   *   内容 > 视口：滚到画板区左上角，第一页和顶部导航条都在视野里
+   */
+  function centerStage() {
+    var st = stageEl.getBoundingClientRect();
+    var nav = pagesEl.getBoundingClientRect();
+    var boards = boardsEl.getBoundingClientRect();
+    var wrap = boardsEl.parentNode.getBoundingClientRect();
+
+    var wide = boards.width + 48 > stageEl.clientWidth;
+    var tall = (wrap.bottom - nav.top + 48) > stageEl.clientHeight;
+
+    stageEl.scrollLeft = wide
+      ? Math.max(0, stageEl.scrollLeft + (boards.left - st.left) - 24)
+      : Math.round((stageEl.scrollWidth - stageEl.clientWidth) / 2);
+    stageEl.scrollTop = tall
+      ? Math.max(0, stageEl.scrollTop + (nav.top - st.top) - 24)
+      : Math.round((stageEl.scrollHeight - stageEl.clientHeight) / 2);
+  }
+
+  /**
+   * 设置缩放。
+   *
+   * anchor 是视口坐标 {x, y}：滚轮缩放时以指针为锚点，缩放前后
+   * 指针底下的那块画布内容保持不动——鼠标在哪就从哪长。不传就以设备中心为锚点。
+   *
+   * 补偿滚动位置不能靠"内容原点 + padding"去推——设备上方还有分页条，
+   * 左上方偏移量在水平和垂直方向并不相同，硬算必然差几十像素。
+   * 这里改成直接量设备的实际矩形：先记下锚点对应的画布坐标，
+   * 缩放后看看设备跑到了哪，再把滚动量差值补回去。
+   */
+  function setZoom(pct, anchor) {
+    pct = Math.max(ZOOM_STEPS[0], Math.min(ZOOM_STEPS[ZOOM_STEPS.length - 1], Math.round(pct)));
+    if (pct === state.zoom) { syncZoomLabel(); return; }
+
+    var prev = state.zoom;
+    var box = deviceEl.getBoundingClientRect();
+    var ax = anchor ? anchor.x : box.left + box.width / 2;
+    var ay = anchor ? anchor.y : box.top + box.height / 2;
+    /* 锚点落在画布坐标系里的哪个点（旧比例下换算） */
+    var u = (ax - box.left) / (prev / 100);
+    var v = (ay - box.top) / (prev / 100);
+
+    state.zoom = pct;
+    applyZoom(pct);
+    layoutBoards();
+    syncZoomLabel();
+
+    /*
+     * 先强制重排再量新矩形：不重排的话拿到的是缩放前的布局，
+     * 滚动补偿会按旧尺寸算，放大后左上角滚不到。
+     */
+    void deviceEl.offsetHeight;
+    var after = deviceEl.getBoundingClientRect();
+    var k = pct / 100;
+    /* 要让画布点 (u,v) 仍压在锚点上，设备左上角该在哪 */
+    stageEl.scrollLeft += Math.round(after.left - (ax - u * k));
+    stageEl.scrollTop += Math.round(after.top - (ay - v * k));
+  }
+
+  function zoomStep(dir, anchor) {
+    var cur = state.zoom;
+    var next = cur;
+    var i;
+    if (dir > 0) {
+      for (i = 0; i < ZOOM_STEPS.length; i++) {
+        if (ZOOM_STEPS[i] > cur) { next = ZOOM_STEPS[i]; break; }
+      }
+    } else {
+      for (i = ZOOM_STEPS.length - 1; i >= 0; i--) {
+        if (ZOOM_STEPS[i] < cur) { next = ZOOM_STEPS[i]; break; }
+      }
+    }
+    setZoom(next, anchor);
+  }
+
+  function fitZoom() {
+    /*
+     * "适应窗口"要装下**所有**画板，而且得按换行之后的形状算：
+     * 一排是 N 个、一共几行、最宽的那一行有多宽 —— 只把总宽加起来算，
+     * 换行之后会得出一个离谱的小比例。
+     */
+    var sc = state.doc.screens;
+    if (!sc.length) return;
+    var per = Math.min(PER_ROW, sc.length);
+    var rows = Math.ceil(sc.length / per);
+
+    var rowW = 0, maxRowW = 0, maxH = 0;
+    sc.forEach(function (s, i) {
+      rowW += s.w;
+      if ((i + 1) % per === 0 || i === sc.length - 1) {
+        maxRowW = Math.max(maxRowW, rowW);
+        rowW = 0;
+      }
+      maxH = Math.max(maxH, s.h);
+    });
+    maxRowW += 56 * (per - 1);                       /* 列间距 */
+    var totalH = rows * maxH + (rows - 1) * 74;      /* 74 = 行间距 44 + 画板标题约 30 */
+
+    /* 减掉分页条和下面那行标注，否则"适应"等于贴边 */
+    var availW = stageEl.clientWidth - 96;
+    var availH = stageEl.clientHeight - 132;
+    var k = Math.min(availW / maxRowW, availH / totalH, 3);
+    setZoom(Math.max(ZOOM_STEPS[0], Math.floor(k * 100)));
+    centerStage();
+  }
+
+  /** 回到默认视图：100% 且居中（点百分比数字 / Ctrl+0 都走这里） */
+  function resetView() {
+    setZoom(100);
+    centerStage();
+  }
+
+  /** 只同步画布与代码，不动属性面板（避免输入框失焦） */
+  function sync() {
+    compileAll();
+    renderCanvas();
+    renderCodeBody();
+    renderStyles();
+  }
+
+  // ---------------------------------------------------------------- 控件库
+
+  /**
+   * 控件库：36 个控件平铺没法用，按 LVGL 官方的分类分组，并支持搜索。
+   * 搜索同时匹配中文名、C 类型名和构造函数名 —— 想找 lv_scale 时不用先想起"刻度"。
+   */
+  function buildPalette() {
+    paletteEl.innerHTML = '';
+
+    var box = el('input', 'pal-search');
+    box.type = 'search';
+    box.placeholder = '搜索 ' + Object.keys(LV.WIDGETS).length + ' 个控件…';
+    box.value = state.palQuery || '';
+    box.addEventListener('input', function () {
+      state.palQuery = box.value;
+      renderPaletteList();
+      // 重渲染后焦点会丢，敲第二个字就断
+      var again = paletteEl.querySelector('.pal-search');
+      if (again) {
+        again.focus();
+        again.setSelectionRange(again.value.length, again.value.length);
+      }
+    });
+    paletteEl.appendChild(box);
+
+    var list = el('div', 'pal-list');
+    paletteEl.appendChild(list);
+    renderPaletteList();
+  }
+
+  function renderPaletteList() {
+    var list = paletteEl.querySelector('.pal-list');
+    if (!list) return;
+    list.innerHTML = '';
+
+    var q = String(state.palQuery || '').trim().toLowerCase();
+    var hit = 0;
+
+    LV.CATEGORIES.forEach(function (cat) {
+      var types = Object.keys(LV.WIDGETS).filter(function (t) {
+        var W = LV.WIDGETS[t];
+        if (W.cat !== cat.id) return false;
+        if (!q) return true;
+        return t.indexOf(q) >= 0 ||
+          W.label.toLowerCase().indexOf(q) >= 0 ||
+          W.ctor.indexOf(q) >= 0;
+      });
+      if (!types.length) return;
+
+      list.appendChild(el('div', 'pal-cat', cat.label));
+
+      var grid = el('div', 'pal-grid');
+      types.forEach(function (type) {
+        var W = LV.WIDGETS[type];
+        var b = el('div', 'pal-btn');
+        var glyph = el('div', 'glyph');
+        glyph.appendChild(icon(widgetIcon(type)));
+        b.appendChild(glyph);
+        b.appendChild(el('div', 'pal-name', W.label));
+        b.title = type + '  →  ' + W.ctor + '()' +
+          (W.needs ? '\n需要 ' + W.needs : '');
+        b.addEventListener('click', function () { addWidget(type); });
+        grid.appendChild(b);
+        hit += 1;
+      });
+      list.appendChild(grid);
+    });
+
+    if (!hit) {
+      list.appendChild(el('div', 'pal-empty', '没有匹配「' + state.palQuery + '」的控件'));
+    }
+  }
+
+  function addWidget(type) {
+    var W = LV.WIDGETS[type];
+    var parent = currentScreen().root;
+
+    var sel = IR.findNode(currentScreen().root, state.selectedId);
+    if (sel) {
+      if (IR.acceptsChildren(sel.node)) parent = sel.node;
+      else if (sel.parent) parent = sel.parent;
+    }
+
+    var node = IR.createNode(currentScreen().root, type);
+    var pw = parent.w || currentScreen().w;
+    var ph = parent.h || currentScreen().h;
+    var nw = node.w || W.size[0];
+    var nh = node.h || W.size[1];
+    node.x = Math.max(4, Math.round((pw - nw) / 2));
+    node.y = Math.max(4, Math.round((ph - nh) / 2));
+
+    /*
+     * 连加多个控件时不能全部叠在同一个中心点 —— 那样用户点了三次
+     * 只能看到最上面那个，还以为没加进去。这里做一个级联：位置被占就往右下挪。
+     */
+    var occupied = {};
+    parent.children.forEach(function (c) {
+      occupied[Math.round(c.x) + ',' + Math.round(c.y)] = true;
+    });
+    var guard = 0;
+    while (occupied[node.x + ',' + node.y] && guard < 60) {
+      node.x += 12;
+      node.y += 12;
+      if (node.x + nw > pw) { node.x = 4; node.y += 24; }
+      if (node.y + nh > ph) node.y = 4;
+      guard += 1;
+    }
+
+    parent.children.push(node);
+    state.selectedId = node.id;
+    state.styleEdit = null;
+    pushHistory();
+    renderAll();
+  }
+
+  // ---------------------------------------------------------------- 页面
+
+  /**
+   * 顶部导航条：只放"总量 + 跳页 + 新建"，不再罗列每一页的名字。
+   *
+   * 原来这里把所有页签平铺成一行，页面一多就把 .stage-inner（width:max-content）
+   * 撑到两三千像素：名字跑出屏幕，下面的画板也被推得找不到。而每块画板头上
+   * 本来就有名字，顶上再列一遍纯属重复 —— 重复的那份还不会跟着画板换行。
+   *
+   * 现在名字归画板，全部页名收进下拉里，想跳到第 15 页不用在画布里找。
+   */
+  function renderPages() {
+    pagesEl.innerHTML = '';
+    var sc = state.doc.screens;
+
+    pagesEl.appendChild(el('span', 'pages-count', '共 ' + sc.length + ' 页'));
+
+    var jump = el('select', 'page-jump');
+    jump.title = '跳到某一页';
+    sc.forEach(function (s, i) {
+      var o = document.createElement('option');
+      o.value = s.id;
+      o.textContent = (i + 1) + ' · ' + s.name;
+      if (s.id === state.activeScreenId) o.selected = true;
+      jump.appendChild(o);
+    });
+    jump.addEventListener('change', function () { switchScreen(jump.value); });
+    pagesEl.appendChild(jump);
+
+    var add = el('button', 'page-add');
+    add.appendChild(icon('i-plus'));
+    add.title = '新建页面';
+    add.addEventListener('click', function () {
+      var cur = currentScreen();
+      var s = IR.addScreen(state.doc, cur.w, cur.h);
+      /* 新页继承当前页尺寸：多画板并排时，尺寸不一样的板会一眼看出高低不齐 */
+      state.activeScreenId = s.id;
+      state.doc.activeScreenId = s.id;
+      state.selectedId = null;
+      state.styleEdit = null;
+      state.tabKey = 'screen:' + s.id;
+      pushHistory();
+      renderAll();
+      syncResField(s);
+      /*
+       * 滚到新板。renderAll 之后才滚 —— boardEls 是重建后的，
+       * 之前那批 DOM 已经被丢掉了。
+       */
+      scrollToBoard(s.id);
+    });
+    pagesEl.appendChild(add);
+
+    syncPageTabs();
+  }
+
+  /** 画板头上的页签由 renderCanvas 生成，激活态在这里统一对齐 */
+  function syncPageTabs() {
+    var tabs = document.querySelectorAll('.page-tab');
+    for (var i = 0; i < tabs.length; i++) {
+      tabs[i].classList.toggle('active', tabs[i].dataset.screenId === state.activeScreenId);
+    }
+  }
+
+  function switchScreen(id) {
+    var changed = setActiveScreen(id);
+    if (changed) renderCanvas();
+    /* 只滚到"能看见"，不完全居中：每次切页都把画面甩到中央，眼睛要重新找位置 */
+    scrollToBoard(id);
+  }
+
+  /** 把某块画板滚进视口；已经完全可见就不动 */
+  function scrollToBoard(id) {
+    var b = boardEls[id] && boardEls[id].board;
+    if (!b) return;
+    var r = b.getBoundingClientRect();
+    var st = stageEl.getBoundingClientRect();
+    if (r.left >= st.left && r.right <= st.right && r.top >= st.top && r.bottom <= st.bottom) return;
+    stageEl.scrollLeft += (r.left - st.left) - (st.width - r.width) / 2;
+    stageEl.scrollTop += (r.top - st.top) - (st.height - r.height) / 2;
+  }
+
+  function deletePage() {
+    if (state.doc.screens.length <= 1) {
+      alert('至少要保留一个页面');
+      return;
+    }
+    var s = currentScreen();
+    var i = state.doc.screens.indexOf(s);
+    state.doc.screens.splice(i, 1);
+    switchScreen(state.doc.screens[Math.max(0, i - 1)].id);
+    pushHistory();
+  }
+
+  // ---------------------------------------------------------------- 图层
+
+  /** node 是否包含 id（含自身） */
+  function contains(node, id) {
+    if (node.id === id) return true;
+    var kids = node.children || [];
+    for (var i = 0; i < kids.length; i++) {
+      if (contains(kids[i], id)) return true;
+    }
+    return false;
+  }
+
+  /** 节点在画布上的占用尺寸：优先实例值，否则退回控件默认值 */
+  function nodeBox(n) {
+    var W = LV.WIDGETS[n.type] || {};
+    var d = W.size || [100, 40];
+    return { w: n.w || d[0], h: n.h || d[1] };
+  }
+
+  function renderTree() {
+    treeEl.innerHTML = '';
+    (function walk(node, depth) {
+      var row = el('div', 'tree-row' + (node.id === state.selectedId ? ' active' : ''));
+      row.dataset.nodeId = node.id;
+      row.style.paddingLeft = (6 + depth * 12) + 'px';
+      var tg = el('span', 't-glyph');
+      tg.appendChild(icon(widgetIcon(node.type)));
+      row.appendChild(tg);
+      row.appendChild(el('span', 't-name', node.name));
+      if (node.style) row.appendChild(el('span', 't-style', node.style));
+      row.appendChild(el('span', 't-type', node.type.replace('lv_', '')));
+      row.addEventListener('click', function (e) {
+        e.stopPropagation();
+        select(node.id);
+      });
+      /* 屏幕根是整棵树的宿主，拖它没有意义 */
+      if (!node.isScreen) {
+        row.draggable = true;
+        row.addEventListener('dragstart', function (e) {
+          treeDrag.id = node.id;
+          if (e.dataTransfer) {
+            e.dataTransfer.effectAllowed = 'move';
+            /* Firefox 不 setData 就不会真正开始拖 */
+            e.dataTransfer.setData('text/plain', node.id);
+          }
+          row.classList.add('dragging');
+        });
+        row.addEventListener('dragend', function () {
+          row.classList.remove('dragging');
+          clearDropMark();
+          treeDrag.id = null;
+        });
+      }
+      treeEl.appendChild(row);
+      (node.children || []).forEach(function (c) { walk(c, depth + 1); });
+    })(currentScreen().root, 0);
+  }
+
+  function select(id) {
+    state.styleEdit = null;
+    if (state.selectedId === id) { renderTree(); renderStyles(); renderInspector(); return; }
+    state.selectedId = id;
+    renderCanvas();
+    renderTree();
+    renderStyles();
+    renderInspector();
+  }
+
+  /* ---------------------------------------------------------------- 图层拖拽
+   *
+   * 图层的行序 == 父节点的 children 顺序 == 绘制顺序（后创建的画在上面）。
+   * 所以拖拽不需要额外的 z 字段：改数组顺序就是改真实层级，
+   * 画布、生成的 C 代码、导出 JSON 三处同时跟着变。
+   */
+
+  var treeDrag = { id: null, row: null, pos: null };
+
+  function clearDropMark() {
+    if (treeDrag.row) {
+      treeDrag.row.classList.remove('drop-before', 'drop-after', 'drop-into');
+    }
+    treeDrag.row = null;
+    treeDrag.pos = null;
+  }
+
+  /**
+   * 把 nodeId 移到 targetId 的前面 / 后面 / 里面。
+   * 返回 true 表示 IR 真的变了（历史栈与重绘交给调用方）。
+   */
+  function moveNodeTo(nodeId, targetId, pos) {
+    var screen = currentScreen();
+    var root = screen.root;
+    var src = IR.findNode(root, nodeId);
+    var tgt = IR.findNode(root, targetId);
+    if (!src || !src.parent || !tgt) return false;
+    if (src.node === tgt.node) return false;
+    /* 拖进自己的子树会让这个节点从树上消失（自己成了自己的祖先） */
+    if (contains(src.node, tgt.node.id)) return false;
+
+    var destArr;
+    var destIdx;
+    if (pos === 'into') {
+      if (!(tgt.node.isScreen || IR.acceptsChildren(tgt.node))) return false;
+      if (!tgt.node.children) tgt.node.children = [];
+      destArr = tgt.node.children;
+      destIdx = destArr.length;
+    } else {
+      if (!tgt.parent) return false;      /* 屏幕根没有兄弟，不能前后插 */
+      destArr = tgt.parent.children;
+      destIdx = destArr.indexOf(tgt.node) + (pos === 'after' ? 1 : 0);
+    }
+
+    var fromArr = src.parent.children;
+    var fromIdx = fromArr.indexOf(src.node);
+    var newParent = pos === 'into' ? tgt.node : tgt.parent;
+
+    fromArr.splice(fromIdx, 1);
+    /* 同一个父级里往后移，取出元素后目标下标会前移一位 */
+    if (destArr === fromArr && destIdx > fromIdx) destIdx -= 1;
+    destArr.splice(destIdx, 0, src.node);
+
+    /* 换了父级，原来的绝对坐标可能落在新容器外面。夹回来，
+       否则用户看到的是"控件被拖没了"（其实只是跑到裁剪区外）。 */
+    if (newParent !== src.parent) {
+      var b = nodeBox(src.node);
+      var pb = newParent.isScreen
+        ? { w: screen.w, h: screen.h }
+        : nodeBox(newParent);
+      src.node.x = Math.max(0, Math.min(src.node.x, Math.max(0, pb.w - b.w)));
+      src.node.y = Math.max(0, Math.min(src.node.y, Math.max(0, pb.h - b.h)));
+    }
+    return true;
+  }
+
+  /** 当前指针落在哪一行、要插到该行的哪个位置 */
+  function dropTargetAt(e) {
+    if (!treeDrag.id) return null;
+    var row = e.target.closest ? e.target.closest('.tree-row') : null;
+    if (!row || !row.dataset.nodeId) return null;
+
+    var root = currentScreen().root;
+    var dragged = IR.findNode(root, treeDrag.id);
+    var tgt = IR.findNode(root, row.dataset.nodeId);
+    if (!dragged || !tgt) return null;
+    /* 落在自己或自己的子孙上：合法位置不存在，连提示都不给 */
+    if (contains(dragged.node, tgt.node.id)) return null;
+
+    var r = row.getBoundingClientRect();
+    var p = (e.clientY - r.top) / (r.height || 1);
+    var canInto = tgt.node.isScreen || IR.acceptsChildren(tgt.node);
+    var pos;
+    if (canInto && p > 0.3 && p < 0.7) pos = 'into';
+    else if (p < 0.5) pos = tgt.parent ? 'before' : 'into';
+    else pos = tgt.parent ? 'after' : 'into';
+    return { row: row, id: tgt.node.id, pos: pos };
+  }
+
+  treeEl.addEventListener('dragover', function (e) {
+    if (!treeDrag.id) return;
+    var t = dropTargetAt(e);
+    if (!t) { clearDropMark(); return; }
+    e.preventDefault();
+    if (e.dataTransfer) e.dataTransfer.dropEffect = 'move';
+    if (treeDrag.row !== t.row || treeDrag.pos !== t.pos) {
+      clearDropMark();
+      treeDrag.row = t.row;
+      treeDrag.pos = t.pos;
+      t.row.classList.add('drop-' + t.pos);
+    }
+    /* 树本身可滚动：拖到上下边缘自动滚，否则拖不远 */
+    var box = treeEl.getBoundingClientRect();
+    if (e.clientY < box.top + 26) treeEl.scrollTop -= 9;
+    else if (e.clientY > box.bottom - 26) treeEl.scrollTop += 9;
+  });
+
+  treeEl.addEventListener('dragleave', function (e) {
+    if (e.target === treeEl) clearDropMark();
+  });
+
+  treeEl.addEventListener('drop', function (e) {
+    if (!treeDrag.id) return;
+    var t = dropTargetAt(e);
+    e.preventDefault();
+    var id = treeDrag.id;
+    clearDropMark();
+    treeDrag.id = null;
+    if (!t) return;
+    if (!moveNodeTo(id, t.id, t.pos)) return;
+    pushHistory();
+    renderAll();
+  });
+
+  function moveLayer(dir) {
+    var found = IR.findNode(currentScreen().root, state.selectedId);
+    if (!found || !found.parent) return;
+    var sib = found.parent.children[found.parent.children.indexOf(found.node) + dir];
+    if (!sib) return;
+    /* dir>0 = 排到兄弟之后（更靠前），dir<0 = 排到兄弟之前 */
+    if (!moveNodeTo(found.node.id, sib.id, dir > 0 ? 'after' : 'before')) return;
+    pushHistory();
+    renderAll();
+  }
+
+  // ---------------------------------------------------------------- 样式库
+
+  function renderStyles() {
+    stylesEl.innerHTML = '';
+    var names = Object.keys(state.doc.styles || {});
+    if (!names.length) {
+      stylesEl.appendChild(el('div', 'style-empty', '还没有共享样式'));
+      return;
+    }
+    names.sort().forEach(function (name) {
+      var row = el('div', 'style-row' + (state.styleEdit === name ? ' active' : ''));
+      var dot = el('span', 's-dot');
+      dot.style.background = (state.doc.styles[name].bg_color || '#888888');
+      row.appendChild(dot);
+      row.appendChild(el('span', 's-name', name));
+      row.appendChild(el('span', 's-count', String(IR.styleUsers(state.doc, name))));
+      var del = el('button', 's-del');
+      del.appendChild(icon('i-x'));
+      del.title = '删除样式';
+      del.addEventListener('click', function (e) {
+        e.stopPropagation();
+        deleteStyle(name);
+      });
+      row.appendChild(del);
+      row.addEventListener('click', function () { editStyle(name); });
+      stylesEl.appendChild(row);
+    });
+  }
+
+  function editStyle(name) {
+    state.styleEdit = name;
+    state.selectedId = null;
+    renderCanvas();
+    renderTree();
+    renderStyles();
+    renderInspector();
+  }
+
+  function deleteStyle(name) {
+    if (!confirm('删除样式 ' + name + '？使用它的对象会失去这层外观。')) return;
+    delete state.doc.styles[name];
+    state.doc.screens.forEach(function (s) {
+      (function walk(n) {
+        if (n.style === name) delete n.style;
+        (n.children || []).forEach(walk);
+      })(s.root);
+    });
+    if (state.styleEdit === name) state.styleEdit = null;
+    pushHistory();
+    renderAll();
+  }
+
+  function newStyle() {
+    var name = IR.addStyle(state.doc, 'style');
+    state.styleEdit = name;
+    state.selectedId = null;
+    pushHistory();
+    renderAll();
+  }
+
+  // ---------------------------------------------------------------- 属性面板
+
+  function renderInspector() {
+    inspectorEl.innerHTML = '';
+
+    if (state.styleEdit) {
+      renderStyleInspector(state.styleEdit);
+      return;
+    }
+
+    var found = IR.findNode(currentScreen().root, state.selectedId);
+    if (!found) {
+      inspectorName.textContent = '';
+      inspectorEl.appendChild(el('div', 'empty-hint', '在画布或图层中选择一个对象'));
+      return;
+    }
+
+    var node = found.node;
+    var W = LV.WIDGETS[node.type];
+    inspectorName.textContent = node.type;
+
+    inspectorEl.appendChild(el('div', 'grp-title', '标识'));
+    inspectorEl.appendChild(buildNameField(node));
+
+    // 共享样式引用
+    inspectorEl.appendChild(el('div', 'grp-title', '共享样式'));
+    inspectorEl.appendChild(buildStyleRefField(node));
+
+    // 布局四件套：走 set_pos / set_size，不走样式
+    if (!node.isScreen) {
+      inspectorEl.appendChild(el('div', 'grp-title', '布局'));
+      ['x', 'y', 'w', 'h'].forEach(function (k) {
+        if (k === 'w' || k === 'h') { if (!W.fixed) return; }
+        inspectorEl.appendChild(buildField(node, k));
+      });
+    }
+
+    // 控件专属字段（text / value / min / max / checked / src / 部件颜色）
+    var ownFields = (W.fields || []).filter(function (f) {
+      return !LV.PROP[f] && f !== 'x' && f !== 'y' && f !== 'w' && f !== 'h';
+    });
+    if (ownFields.length) {
+      inspectorEl.appendChild(el('div', 'grp-title', '控件属性'));
+      ownFields.forEach(function (f) { inspectorEl.appendChild(buildField(node, f)); });
+    }
+
+    /*
+     * 有些控件需要 lv_conf.h 里的宏，或者有非平凡的用法（菜单四级结构、
+     * Lottie 依赖 ThorVG）。这些必须写在面板上，不能只藏在文档里 ——
+     * 否则用户会在编译报错时才第一次知道。
+     */
+    if (W.needs || W.note) {
+      var nt = el('div', 'prop-note widget-note');
+      if (W.needs) {
+        var badge = el('span', 'need-badge', '需要 ' + W.needs);
+        nt.appendChild(badge);
+      }
+      if (W.note) nt.appendChild(el('span', null, W.note));
+      inspectorEl.appendChild(nt);
+    }
+
+    // 完整样式属性：12 个可折叠分类 + 搜索
+    inspectorEl.appendChild(buildPropToolbar());
+    renderPropGroups(node, W);
+
+    // 事件
+    inspectorEl.appendChild(el('div', 'grp-title', '事件'));
+    inspectorEl.appendChild(buildEventsSection(node));
+
+    // 页面操作
+    if (node.isScreen) {
+      inspectorEl.appendChild(el('div', 'grp-title', '页面'));
+      var del = el('button', 'wide-btn danger', '删除此页面');
+      del.addEventListener('click', deletePage);
+      inspectorEl.appendChild(del);
+    }
+  }
+
+  // ---------------------------------------------------------------- 完整属性
+
+  /** 搜索框 + 显示全部 开关 */
+  function buildPropToolbar() {
+    var box = el('div', 'prop-toolbar');
+
+    var search = el('input', 'prop-search');
+    search.type = 'search';
+    search.placeholder = '搜索属性（中/英文，如 模糊 / blur）';
+    search.value = state.propSearch;
+    search.addEventListener('input', function () {
+      state.propSearch = search.value;
+      // 搜索时自动展开全部匹配分类
+      if (state.propSearch) {
+        LV.PROP_GROUPS.forEach(function (g) { state.propOpen[g.id] = true; });
+      }
+      renderInspector();
+      // 重渲染后把焦点还给搜索框，否则每敲一个字就掉焦点
+      var again = inspectorEl.querySelector('.prop-search');
+      if (again) {
+        again.focus();
+        again.setSelectionRange(again.value.length, again.value.length);
+      }
+    });
+    box.appendChild(search);
+
+    var row = el('div', 'prop-switch');
+    var cb = el('input');
+    cb.type = 'checkbox';
+    cb.checked = state.propShowAll;
+    var lbl = el('label', null, '显示全部 ' + LV.PROPS.length + ' 个属性');
+    cb.addEventListener('change', function () {
+      state.propShowAll = cb.checked;
+      renderInspector();
+    });
+    row.appendChild(cb);
+    row.appendChild(lbl);
+    box.appendChild(row);
+
+    return box;
+  }
+
+  function propIsSet(target, name) {
+    var v = target[name];
+    return v !== undefined && v !== null && v !== '';
+  }
+
+  function propMatches(p, q) {
+    return (p.name.toLowerCase().indexOf(q) >= 0) ||
+      (p.label.indexOf(q) >= 0) ||
+      (p.group.indexOf(q) >= 0);
+  }
+
+  /** 渲染 12 个分类 */
+  function renderPropGroups(node, W) {
+    var q = state.propSearch.trim().toLowerCase();
+    var recommended = W.fields || [];
+    var totalSet = 0;
+    /*
+     * 共享样式是真实存在的第二层：node 自己没设、但引用的样式里设了，
+     * 在 LVGL 里就是 lv_obj_add_style 提供的值。面板必须如实标注，
+     * 否则用户会以为圆角和背景"没生效"。
+     */
+    var inherited = (node.style && state.doc.styles) ? state.doc.styles[node.style] : null;
+
+    LV.PROP_GROUPS.forEach(function (grp) {
+      var all = LV.PROPS.filter(function (p) {
+        // x / y / width / height 由上方「布局」块用 set_pos/set_size 管，
+        // 这里再出现一次只会让人以为有两套值。
+        if (p.name === 'x' || p.name === 'y' || p.name === 'width' || p.name === 'height') return false;
+        return p.group === grp.id;
+      });
+      if (!all.length) return;
+
+      var items = all.filter(function (p) {
+        if (q) return propMatches(p, q);
+        if (state.propShowAll) return true;
+        return propIsSet(node, p.name) || recommended.indexOf(p.name) >= 0;
+      });
+      if (!items.length) return;
+
+      var setCount = all.filter(function (p) { return propIsSet(node, p.name); }).length;
+      totalSet += items.filter(function (p) { return propIsSet(node, p.name); }).length;
+
+      // 搜索时无条件下展开；否则读折叠状态；默认展开「有已设置项」的组
+      var open = q ? true : (state.propOpen[grp.id] !== undefined
+        ? state.propOpen[grp.id]
+        : setCount > 0 || items.some(function (p) { return recommended.indexOf(p.name) >= 0; }));
+
+      var head = el('div', 'prop-group' + (setCount > 0 ? ' has-set' : ''));
+      var caret = el('span', 'caret');
+      caret.appendChild(icon(open ? 'i-chev-down' : 'i-chev-right'));
+      head.appendChild(caret);
+      head.appendChild(el('span', 'pg-name', grp.label));
+      head.appendChild(el('span', 'pg-count', setCount + '/' + all.length));
+      head.addEventListener('click', function () {
+        state.propOpen[grp.id] = !open;
+        renderInspector();
+      });
+      inspectorEl.appendChild(head);
+
+      if (!open) return;
+
+      var body = el('div', 'prop-body');
+      items.forEach(function (p) {
+        body.appendChild(buildPropRow(node, p, inherited));
+      });
+      inspectorEl.appendChild(body);
+    });
+
+    if (q && !inspectorEl.querySelector('.prop-body')) {
+      inspectorEl.appendChild(el('div', 'prop-empty', '没有匹配「' + state.propSearch + '」的属性'));
+    }
+  }
+
+  /** 单个样式属性行 */
+  function buildPropRow(target, p, inherited) {
+    var isSet = propIsSet(target, p.name);
+    var isInherited = !isSet && inherited && inherited[p.name] !== undefined && inherited[p.name] !== '';
+    var wrap = el('div', 'prop-row' + (isSet ? ' is-set' : ' unset'));
+    wrap.dataset.prop = p.name;
+
+    var left = el('div', 'pr-left');
+    left.appendChild(el('span', 'pr-label', p.label));
+    var code = el('span', 'pr-code', p.name +
+      (isInherited ? '  · 来自样式 ' + target.style : ''));
+    if (isInherited) code.classList.add('inh');
+    left.appendChild(code);
+    wrap.appendChild(left);
+
+    // 指针类：需要资源或结构，不给假输入框
+    if (p.kind === 'ptr') {
+      wrap.classList.add('disabled');
+      var hint = el('span', 'pr-ptr', '需资源');
+      hint.title = p.needsResource || '需要指针/结构体，不能直接填值';
+      wrap.appendChild(hint);
+      return wrap;
+    }
+
+    var ctrl = el('div', 'pr-ctrl');
+    var input;
+
+    if (p.kind === 'color') {
+      input = el('input');
+      input.type = 'color';
+      input.value = isSet ? target[p.name] : '#000000';
+      input.dataset.field = p.name;
+      input.addEventListener('input', function () {
+        target[p.name] = input.value;
+        wrap.classList.remove('unset');
+        wrap.classList.add('is-set');
+        sync();
+      });
+      input.addEventListener('change', function () {
+        pushHistory();
+        renderInspector();
+        renderTabs();
+      });
+      ctrl.appendChild(input);
+      var hex = el('span', 'pr-hex', isSet ? String(target[p.name]).toUpperCase() : '—');
+      input.addEventListener('input', function () {
+        hex.textContent = input.value.toUpperCase();
+      });
+      ctrl.appendChild(hex);
+
+    } else if (p.kind === 'opa') {
+      input = el('select');
+      input.dataset.field = p.name;
+      [['LV_OPA_COVER', '100%'], ['LV_OPA_80', '80%'], ['LV_OPA_50', '50%'],
+      ['LV_OPA_40', '40%'], ['LV_OPA_20', '20%'], ['LV_OPA_TRANSP', '透明']]
+        .forEach(function (o) {
+          var opt = el('option', null, o[1]);
+          opt.value = o[0];
+          input.appendChild(opt);
+        });
+      input.value = isSet ? target[p.name] : 'LV_OPA_COVER';
+      input.addEventListener('change', function () {
+        target[p.name] = input.value;
+        pushHistory();
+        sync();
+        renderInspector();
+      });
+      ctrl.appendChild(input);
+
+    } else if (p.kind === 'bool') {
+      input = el('input');
+      input.type = 'checkbox';
+      input.dataset.field = p.name;
+      input.checked = isSet ? !!target[p.name] : false;
+      input.addEventListener('change', function () {
+        target[p.name] = input.checked;
+        pushHistory();
+        sync();
+        renderInspector();
+      });
+      ctrl.appendChild(input);
+
+    } else if (p.kind === 'font') {
+      input = el('input');
+      input.type = 'text';
+      input.dataset.field = p.name;
+      input.setAttribute('list', 'font-sizes');
+      input.value = isSet ? target[p.name] : '';
+      input.placeholder = '未设置';
+      input.addEventListener('input', function () {
+        target[p.name] = input.value;
+        wrap.classList.toggle('unset', input.value === '');
+        wrap.classList.toggle('is-set', input.value !== '');
+        sync();
+      });
+      input.addEventListener('change', function () {
+        pushHistory();
+        renderInspector();
+        renderTabs();
+      });
+      ctrl.appendChild(input);
+      if (!document.getElementById('font-sizes')) {
+        var dl = el('datalist');
+        dl.id = 'font-sizes';
+        /* 前三个是 montserrat（纯西文），后三个是为中文生成的点阵字体。
+           不列出来用户根本不知道有 cjkNN 这回事，只能靠猜。 */
+        ['14', '16', '20', '24', '28', 'cjk14', 'cjk16', 'cjk20'].forEach(function (v) {
+          var o = el('option');
+          o.value = v;
+          dl.appendChild(o);
+        });
+        inspectorEl.appendChild(dl);
+      }
+
+    } else if (p.kind === 'enum' && p.enums) {
+      input = el('select');
+      input.dataset.field = p.name;
+      var blank = el('option', null, '未设置');
+      blank.value = '';
+      input.appendChild(blank);
+      p.enums.forEach(function (v) {
+        var o = el('option', null, v.replace(/^LV_[A-Z_]*?_/, '').toLowerCase());
+        o.value = v;
+        o.title = v;
+        input.appendChild(o);
+      });
+      input.value = isSet ? target[p.name] : '';
+      input.addEventListener('change', function () {
+        if (input.value) target[p.name] = input.value;
+        else delete target[p.name];
+        pushHistory();
+        sync();
+        renderInspector();
+      });
+      ctrl.appendChild(input);
+
+    } else if (p.kind === 'enum') {
+      // 没有可靠枚举列表的（如 layout），给文本输入，允许填 LVGL 常量名
+      input = el('input');
+      input.type = 'text';
+      input.dataset.field = p.name;
+      input.value = isSet ? target[p.name] : '';
+      input.placeholder = 'LVGL 常量名';
+      input.addEventListener('input', function () {
+        target[p.name] = input.value;
+        wrap.classList.toggle('unset', input.value === '');
+        wrap.classList.toggle('is-set', input.value !== '');
+        sync();
+      });
+      input.addEventListener('change', function () {
+        pushHistory();
+        renderInspector();
+        renderTabs();
+      });
+      ctrl.appendChild(input);
+
+    } else {
+      input = el('input');
+      input.type = 'number';
+      input.step = '1';
+      input.dataset.field = p.name;
+      input.value = isSet ? target[p.name] : '';
+      input.placeholder = '未设置';
+      input.addEventListener('input', function () {
+        if (input.value === '') { delete target[p.name]; }
+        else { target[p.name] = Number(input.value); }
+        // 即时标记，但不重渲染 —— 否则输入框会在打字过程中丢失焦点
+        wrap.classList.toggle('unset', input.value === '');
+        wrap.classList.toggle('is-set', input.value !== '');
+        sync();
+      });
+      input.addEventListener('change', function () {
+        pushHistory();
+        renderInspector();
+        renderTabs();
+      });
+      ctrl.appendChild(input);
+    }
+
+    wrap.appendChild(ctrl);
+
+    if (isSet) {
+      var clr = el('button', 'pr-clear');
+      clr.appendChild(icon('i-x'));
+      clr.title = '清除（回到 LVGL 默认值）';
+      clr.addEventListener('click', function () {
+        delete target[p.name];
+        pushHistory();
+        sync();
+        renderInspector();
+        renderTabs();
+      });
+      wrap.appendChild(clr);
+    }
+
+    return wrap;
+  }
+
+  function renderStyleInspector(name) {
+    var style = state.doc.styles[name];
+    inspectorName.textContent = '共享样式 · ' + IR.styleUsers(state.doc, name) + ' 处使用';
+
+    inspectorEl.appendChild(el('div', 'grp-title', '标识'));
+    var wrap = el('div', 'field');
+    wrap.appendChild(el('label', null, '名称'));
+    var input = el('input');
+    input.type = 'text';
+    input.value = name;
+    input.addEventListener('change', function () {
+      var v = input.value.replace(/[^A-Za-z0-9_]/g, '_');
+      if (!v || state.doc.styles[v]) { input.value = name; return; }
+      renameStyle(name, v);
+      name = v;
+    });
+    wrap.appendChild(input);
+    inspectorEl.appendChild(wrap);
+
+    inspectorEl.appendChild(buildPropToolbar());
+
+    /*
+     * 共享样式的属性编辑和对象是同一套 UI —— 因为 lv_style_set_x 和
+     * lv_obj_set_style_x 的属性名、类型完全一致。这里只多一条提示：
+     * 改这里会影响所有引用它的对象。
+     */
+    inspectorEl.appendChild(el('div', 'prop-note',
+      '修改会同时影响 ' + IR.styleUsers(state.doc, name) + ' 个引用对象；只生成一份 lv_style_t。'));
+
+    renderPropGroups(style, { fields: [] });
+  }
+
+  function renameStyle(from, to) {
+    var s = state.doc.styles[from];
+    delete state.doc.styles[from];
+    state.doc.styles[to] = s;
+    state.doc.screens.forEach(function (sc) {
+      (function walk(n) {
+        if (n.style === from) n.style = to;
+        (n.children || []).forEach(walk);
+      })(sc.root);
+    });
+    state.styleEdit = to;
+    pushHistory();
+    renderAll();
+  }
+
+  function buildStyleRefField(node) {
+    var wrap = el('div', 'field');
+    wrap.appendChild(el('label', null, '样式'));
+    var sel = el('select');
+    var none = el('option', null, '（无）');
+    none.value = '';
+    sel.appendChild(none);
+    Object.keys(state.doc.styles || {}).sort().forEach(function (n) {
+      var o = el('option', null, n);
+      o.value = n;
+      sel.appendChild(o);
+    });
+    sel.value = node.style || '';
+    sel.addEventListener('change', function () {
+      if (sel.value) node.style = sel.value;
+      else delete node.style;
+      pushHistory();
+      sync();
+      renderTree();
+    });
+    wrap.appendChild(sel);
+    return wrap;
+  }
+
+  function buildNameField(node) {
+    var wrap = el('div', 'field');
+    wrap.appendChild(el('label', null, '名称'));
+    var input = el('input');
+    input.type = 'text';
+    input.value = node.name;
+    input.addEventListener('change', function () {
+      var v = input.value.replace(/[^A-Za-z0-9_]/g, '_');
+      if (/^[0-9]/.test(v)) v = '_' + v;
+      if (!v) v = 'obj';
+      node.name = v;
+      input.value = v;
+      if (node.isScreen) {
+        var s = currentScreen();
+        s.name = v;
+        renderPages();
+      }
+      pushHistory();
+      renderTree();
+      sync();
+    });
+    wrap.appendChild(input);
+    return wrap;
+  }
+
+  function buildEventsSection(node) {
+    var box = el('div', 'events');
+    if (!node.events) node.events = [];
+
+    node.events.forEach(function (ev, i) {
+      var row = el('div', 'event-row');
+
+      var sel = el('select');
+      TRIGGERS.forEach(function (t) {
+        var o = el('option', null, t.replace('LV_EVENT_', ''));
+        o.value = t;
+        sel.appendChild(o);
+      });
+      sel.value = ev.trigger;
+      sel.addEventListener('change', function () {
+        ev.trigger = sel.value;
+        pushHistory();
+        sync();
+      });
+
+      var cb = el('input');
+      cb.type = 'text';
+      cb.value = ev.cb;
+      cb.title = '回调函数名（在 ui_events.c 里实现）';
+      cb.addEventListener('change', function () {
+        var v = cb.value.replace(/[^A-Za-z0-9_]/g, '_') || 'on_event';
+        ev.cb = v;
+        cb.value = v;
+        pushHistory();
+        renderTabs();
+        sync();
+      });
+
+      var rm = el('button', 'mini', '×');
+      rm.title = '移除事件';
+      rm.addEventListener('click', function () {
+        node.events.splice(i, 1);
+        pushHistory();
+        renderInspector();
+        renderTabs();
+        sync();
+      });
+
+      row.appendChild(sel);
+      row.appendChild(cb);
+      row.appendChild(rm);
+      box.appendChild(row);
+    });
+
+    var add = el('button', 'wide-btn', '+ 绑定事件');
+    add.addEventListener('click', function () {
+      node.events.push({
+        trigger: 'LV_EVENT_CLICKED',
+        cb: 'on_' + node.name + '_clicked'
+      });
+      pushHistory();
+      renderInspector();
+      renderTabs();
+      sync();
+    });
+    box.appendChild(add);
+    return box;
+  }
+
+  function buildField(target, key) {
+    var F = LV.FIELDS[key];
+    if (!F) return el('div', 'prop-empty', key + '（未定义编辑器）');
+    var wrap = el('div', 'field');
+    wrap.appendChild(el('label', null, F.label));
+
+    var input;
+
+    // 资源引用：从 doc.assets 里选，生成时变成 &ui_img_xxx
+    if (F.type === 'asset') {
+      input = el('select');
+      input.dataset.field = key;
+      Object.keys(state.doc.assets || {}).sort().forEach(function (n) {
+        var o = el('option', null, n);
+        o.value = n;
+        input.appendChild(o);
+      });
+      input.value = target[key] || '';
+      input.addEventListener('change', function () {
+        target[key] = input.value;
+        pushHistory();
+        sync();
+        renderTabs();
+      });
+      wrap.appendChild(input);
+      return wrap;
+    }
+
+    if (F.type === 'color') {
+      var has = target[key] != null && target[key] !== '';
+      var row = el('div', 'color-row' + (has ? '' : ' unset'));
+      input = el('input');
+      input.type = 'color';
+      input.value = has ? target[key] : '#000000';
+      input.dataset.field = key;
+      var hex = el('span', 'hex', has ? String(target[key]).toUpperCase() : '未设置');
+      input.addEventListener('input', function () {
+        target[key] = input.value;
+        row.classList.remove('unset');
+        hex.textContent = input.value.toUpperCase();
+        sync();
+      });
+      input.addEventListener('change', function () { pushHistory(); });
+      row.appendChild(input);
+      row.appendChild(hex);
+      wrap.appendChild(row);
+      return wrap;
+    }
+
+    if (F.type === 'select') {
+      input = el('select');
+      input.dataset.field = key;
+      F.options.forEach(function (o) {
+        var opt = el('option', null, o[1]);
+        opt.value = o[0];
+        input.appendChild(opt);
+      });
+      input.value = target[key] != null ? String(target[key]) : F.options[0][0];
+      input.addEventListener('change', function () {
+        target[key] = input.value;
+        pushHistory();
+        sync();
+      });
+      wrap.appendChild(input);
+      return wrap;
+    }
+
+    if (F.type === 'checkbox') {
+      wrap.className = 'field checkbox-field';
+      input = el('input');
+      input.type = 'checkbox';
+      input.dataset.field = key;
+      input.checked = !!target[key];
+      input.addEventListener('change', function () {
+        target[key] = input.checked;
+        pushHistory();
+        sync();
+      });
+      wrap.appendChild(input);
+      return wrap;
+    }
+
+    if (F.type === 'textarea') {
+      input = el('textarea');
+      input.dataset.field = key;
+      input.rows = Math.min(6, Math.max(2, String(target[key] || '').split('\n').length + 1));
+      input.value = target[key] != null ? target[key] : '';
+      input.addEventListener('input', function () {
+        target[key] = input.value;
+        sync();
+      });
+      input.addEventListener('change', function () {
+        pushHistory();
+        renderInspector();
+        renderTabs();
+      });
+      wrap.appendChild(input);
+      return wrap;
+    }
+
+    // 对象引用：下拉选本页的其他对象，生成时变成 ui_xxx
+    if (F.type === 'node') {
+      input = el('select');
+      input.dataset.field = key;
+      var none = el('option', null, '（无）');
+      none.value = '';
+      input.appendChild(none);
+      (function walk(n) {
+        if (n !== target && !n.isScreen && n.name) {
+          var o = el('option', null, n.name + '  (' + n.type + ')');
+          o.value = n.name;
+          input.appendChild(o);
+        }
+        (n.children || []).forEach(walk);
+      })(currentScreen().root);
+      input.value = target[key] || '';
+      input.addEventListener('change', function () {
+        if (input.value) target[key] = input.value;
+        else delete target[key];
+        pushHistory();
+        sync();
+        renderTabs();
+      });
+      wrap.appendChild(input);
+      return wrap;
+    }
+
+    // 坐标点：保留原始字符串，编译期再解析成数组
+    if (F.type === 'points') {
+      input = el('input');
+      input.type = 'text';
+      input.dataset.field = key;
+      input.placeholder = '0,50 30,20 60,35';
+      input.value = target[key] != null ? target[key] : '';
+      input.addEventListener('input', function () {
+        target[key] = input.value;
+        sync();
+      });
+      input.addEventListener('change', function () {
+        pushHistory();
+        renderTabs();
+      });
+      wrap.appendChild(input);
+      return wrap;
+    }
+
+    input = el('input');
+    input.type = F.type === 'number' ? 'number' : 'text';
+    input.dataset.field = key;
+    input.value = target[key] != null ? target[key] : '';
+    if (F.type === 'number') {
+      input.step = '1';
+      if (F.min != null) input.min = F.min;
+    }
+    input.addEventListener('input', function () {
+      target[key] = F.type === 'number' ? (input.value === '' ? 0 : Number(input.value)) : input.value;
+      sync();
+    });
+    input.addEventListener('change', function () { pushHistory(); });
+    wrap.appendChild(input);
+    return wrap;
+  }
+
+  function refreshGeom(node) {
+    ['x', 'y'].forEach(function (k) {
+      var i = inspectorEl.querySelector('[data-field="' + k + '"]');
+      if (i) i.value = node[k];
+    });
+  }
+
+  // ---------------------------------------------------------------- 代码面板
+
+  function buildTexts() {
+    var Cmd = LV.Commands;
+    var Cg = LV.Codegen;
+    var raw = {};
+
+    var screens = state.doc.screens.map(function (s) {
+      return { screen: s, ops: state.screenOps[s.id] || [] };
+    });
+
+    screens.forEach(function (s) {
+      var sv = Cmd.varName(s.screen.root);
+      raw['screen:' + s.screen.id] = { label: sv + '.c', text: Cg.genScreen(state.doc, s.screen, s.ops), lang: 'c' };
+    });
+
+    var styleNames = Cmd.usedStyles(state.doc);
+    var assetNames = Cmd.usedAssets(state.doc);
+    var events = Cmd.collectEvents(state.doc);
+
+    if (styleNames.length) {
+      raw.theme = { label: 'ui_theme.c', text: Cg.genTheme(state.doc, styleNames), lang: 'c' };
+    }
+    if (assetNames.length) {
+      raw.assets = { label: 'ui_assets.c', text: Cg.genAssets(state.doc, assetNames), lang: 'c' };
+    }
+    if (events.length) {
+      raw.events = { label: 'ui_events.c', text: Cg.genEvents(state.doc, events), lang: 'c' };
+    }
+
+    raw.h = { label: 'ui.h', text: Cg.genH(state.doc, screens, styleNames, events, assetNames), lang: 'c' };
+    raw.ops = {
+      label: '调用序列',
+      text: Cmd.toText(state.screenOps[currentScreen().id] || []),
+      lang: 'txt'
+    };
+    raw.json = { label: 'doc.json', text: JSON.stringify(state.doc, null, 2), lang: 'txt' };
+
+    state.raw = raw;
+    return raw;
+  }
+
+  function renderTabs() {
+    var raw = buildTexts();
+    var keys = Object.keys(raw);
+    if (!state.tabKey || !raw[state.tabKey]) {
+      state.tabKey = 'screen:' + currentScreen().id;
+      if (!raw[state.tabKey]) state.tabKey = keys[0];
+    }
+    tabsEl.innerHTML = '';
+    keys.forEach(function (k) {
+      var b = el('button', null, raw[k].label);
+      if (k === state.tabKey) b.className = 'active';
+      b.dataset.tab = k;
+      b.addEventListener('click', function () { setTab(k); });
+      tabsEl.appendChild(b);
+    });
+  }
+
+  function renderCodeBody() {
+    var raw = buildTexts();
+    var entry = raw[state.tabKey] || raw[Object.keys(raw)[0]];
+    var ops = state.screenOps[currentScreen().id] || [];
+    opsCount.textContent = ops.length + ' 条调用';
+    codeEl.innerHTML = entry.lang === 'c' ? hlC(entry.text) : esc(entry.text);
+  }
+
+  function setTab(k) {
+    state.tabKey = k;
+    Array.prototype.forEach.call(tabsEl.children, function (b) {
+      b.classList.toggle('active', b.dataset.tab === k);
+    });
+    renderCodeBody();
+  }
+
+  // ---------------------------------------------------------------- 拖动
+
+  var drag = null;
+
+  /*
+   * 事件挂在整个画布区，而不是某个 .screen 上。
+   * 页面是动态生成的、每次重绘都会换一批 DOM，逐个绑等于给自己留一个
+   * "重建后忘了重绑"的坑；而且现在同时有好几块画板，本来就要先判断点在哪一块。
+   */
+  boardsEl.addEventListener('pointerdown', function (e) {
+    var boardEl = e.target.closest('.board');
+    if (!boardEl) return;
+    var sid = boardEl.dataset.screenId;
+    var target = e.target.closest('[data-node-id]');
+
+    /* 点别的页面 = 切过去。不重建画布，否则刚按下的元素会被换掉，拖拽就断了 */
+    setActiveScreen(sid);
+
+    if (!target) {
+      /*
+       * 点空白处 = 选回屏幕根。
+       * 没有这一步，选中一个容器后新增的控件会一直往里塞（容器还会裁掉超出的子控件），
+       * 看起来就像「控件加不进去」。选回根节点后，下一个控件就回到顶层。
+       */
+      if (e.target.classList.contains('screen')) select(currentScreen().root.id);
+      return;
+    }
+
+    var id = target.dataset.nodeId;
+    select(id);
+
+    var found = IR.findNode(currentScreen().root, id);
+    if (!found || found.node.isScreen) return;
+
+    drag = {
+      id: id,
+      sid: sid,
+      sx: e.clientX,
+      sy: e.clientY,
+      ox: Number(found.node.x) || 0,
+      oy: Number(found.node.y) || 0,
+      moved: false
+    };
+    e.preventDefault();
+  });
+
+  document.addEventListener('pointermove', function (e) {
+    if (!drag) return;
+    /* 指针位移是屏幕像素，除回缩放比才是画布像素，否则放大后拖 1px 会跳 2px */
+    var k = state.zoom / 100;
+    var dx = Math.round((e.clientX - drag.sx) / k);
+    var dy = Math.round((e.clientY - drag.sy) / k);
+    if (!drag.moved && Math.abs(dx) + Math.abs(dy) < 2) return;
+    drag.moved = true;
+
+    var found = IR.findNode(currentScreen().root, drag.id);
+    if (!found) return;
+    found.node.x = drag.ox + dx;
+    found.node.y = drag.oy + dy;
+    compileAll();
+    renderCanvas(drag.sid);
+    refreshGeom(found.node);
+  });
+
+  document.addEventListener('pointerup', function () {
+    if (!drag) return;
+    var moved = drag.moved;
+    drag = null;
+    if (moved) {
+      pushHistory();
+      renderInspector();
+      renderCodeBody();
+    }
+  });
+
+  // ---------------------------------------------------------------- 操作
+
+  function deleteSelected() {
+    if (state.styleEdit) { deleteStyle(state.styleEdit); return; }
+    if (!state.selectedId) return;
+    var found = IR.findNode(currentScreen().root, state.selectedId);
+    if (!found || found.node.isScreen) return;
+    IR.removeNode(currentScreen().root, state.selectedId);
+    state.selectedId = found.parent ? found.parent.id : null;
+    pushHistory();
+    renderAll();
+  }
+
+  function duplicateSelected() {
+    if (!state.selectedId) return;
+    var found = IR.findNode(currentScreen().root, state.selectedId);
+    if (!found || found.node.isScreen) return;
+
+    var copy = IR.clone(found.node);
+    (function reid(n) {
+      n.id = IR.uid();
+      n.name = n.name + '_copy';
+      (n.children || []).forEach(reid);
+    })(copy);
+    copy.x = (Number(copy.x) || 0) + 16;
+    copy.y = (Number(copy.y) || 0) + 16;
+
+    var arr = found.parent.children;
+    arr.splice(arr.indexOf(found.node) + 1, 0, copy);
+    state.selectedId = copy.id;
+    pushHistory();
+    renderAll();
+  }
+
+  function undo() {
+    var d = state.history.undo();
+    if (!d) return;
+    state.doc = d;
+    if (!state.doc.screens.some(function (s) { return s.id === state.activeScreenId; })) {
+      state.activeScreenId = state.doc.screens[0].id;
+    }
+    state.styleEdit = null;
+    if (!IR.findNode(currentScreen().root, state.selectedId)) state.selectedId = null;
+    renderAll();
+  }
+
+  function redo() {
+    var d = state.history.redo();
+    if (!d) return;
+    state.doc = d;
+    if (!state.doc.screens.some(function (s) { return s.id === state.activeScreenId; })) {
+      state.activeScreenId = state.doc.screens[0].id;
+    }
+    state.styleEdit = null;
+    if (!IR.findNode(currentScreen().root, state.selectedId)) state.selectedId = null;
+    renderAll();
+  }
+
+  // ---------------------------------------------------------------- 文件
+
+  function saveJSON() {
+    var blob = new Blob([JSON.stringify(state.doc, null, 2)], { type: 'application/json' });
+    var a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = (state.doc.screens[0].name || 'ui') + '.json';
+    a.click();
+    setTimeout(function () { URL.revokeObjectURL(a.href); }, 1000);
+  }
+
+  function loadJSON(file) {
+    var reader = new FileReader();
+    reader.onload = function () {
+      try {
+        applyDoc(JSON.parse(reader.result));
+      } catch (err) {
+        alert('读取失败：' + err.message);
+      }
+    };
+    reader.readAsText(file);
+  }
+
+  /**
+   * 换一份文档。
+   *
+   * 读取文件和载入示例走同一条路 —— 少一份状态重置逻辑，就少一处
+   * "示例载入后选中框还停在旧对象上"这类鬼问题。
+   */
+  function applyDoc(d) {
+    d = IR.migrate(d);
+    if (!d || !d.screens || !d.screens.length) throw new Error('格式不正确');
+    state.doc = d;
+    state.selectedId = null;
+    state.styleEdit = null;
+    state.activeScreenId = d.activeScreenId || d.screens[0].id;
+    state.history.reset(d);
+    var s = currentScreen();
+    syncResField(s);
+    renderAll();
+    /* 960×600 这类大屏在 100% 下放不进舞台，直接给一个能看全的缩放 */
+    fitZoom();
+  }
+
+  /** 分辨率下拉里没有的尺寸（比如示例的 960×600）不能留个空框 */
+  function syncResField(s) {
+    var sel = document.getElementById('sel-res');
+    var v = s.w + 'x' + s.h;
+    if (!Array.prototype.some.call(sel.options, function (o) { return o.value === v; })) {
+      var o = document.createElement('option');
+      o.value = v;
+      o.textContent = s.w + ' × ' + s.h;
+      sel.appendChild(o);
+    }
+    sel.value = v;
+  }
+
+  function loadDemo() {
+    var demos = global.LV_DEMOS || {};
+    var doc = demos['smart-home'];
+    if (!doc) { alert('示例文件缺失（demos/smart-home.js）'); return; }
+    var ok = !state.doc.screens[0].root.children.length ||
+      confirm('载入示例会替换当前设计，且不能撤销。\n继续前请先"保存"导出你现在的工程。');
+    if (!ok) return;
+    applyDoc(JSON.parse(JSON.stringify(doc)));
+  }
+
+  /*
+   * 真机运行。
+   *
+   * 画布是 DOM 近似：改样式快、能选中，但它不是 LVGL。
+   * 这里起一个真的 LVGL 进程，把它的帧流接到 canvas 上：
+   *
+   *   浏览器 --POST doc--> 服务端 --gcc--> sim.exe --live
+   *          <-- 脏矩形帧流（RGBA）--|     <-- UDP 鼠标事件 --
+   *
+   * 因为进程一直活着，hover、按下、滚动、动画都是真的在发生 ——
+   * 这是它和"点一下回一张图"的区别：单帧给的是某一刻的像素，
+   * 而这些效果本身就是"随时间"的东西。
+   */
+
+  var SIM_PORTS = [5178, 5188, 5179, 5189, 5180];
+  var simModal = document.getElementById('sim-modal');
+  var simCanvas = document.getElementById('sim-canvas');
+  var simWait = document.getElementById('sim-wait');
+  var simErr = document.getElementById('sim-err');
+  var simMeta = document.getElementById('sim-meta');
+  var simHint = document.getElementById('sim-hint');
+  var simRunBtn = document.getElementById('btn-run');
+  var simBuildBtn = document.getElementById('btn-build');
+  var simBuildTxt = document.getElementById('build-txt');
+  var toastEl = document.getElementById('toast');
+  var simZoomBtn = document.getElementById('btn-sim-zoom');
+
+  var simBase;            /* undefined=没探测过，null=没有可用服务，字符串=地址 */
+  var simSession = null;  /* 服务端给的会话 id，鼠标事件靠它找进程 */
+  var simAbort = null;    /* 关浮层时掐断流：服务端据此杀掉进程 */
+  var simRx = null;       /* 跨 chunk 的半帧残留 */
+  var simFrames = 0;
+  var simBusy = false;
+  var simRun = 0;         /* 每次 startLive 加一：旧请求的收尾不能把新会话的忙标志清掉 */
+  var simWant = 1;        /* 1=原始像素(960×600)，2=超采样渲染(1920×1200) 缩回同样大小 */
+
+  /* ---- 编译 ---- */
+  var simBuildBusy = false;
+  var simBuiltSig = '';   /* 编译成功时那份文档的指纹：设计改了它就对不上 */
+
+  /*
+   * 画面永远按设计原始尺寸显示：960×600 设备像素，占 960×600 个物理像素。
+   * 这是"烧到板子上是什么样，这里就是什么样"的唯一解释，视觉大小不加戏。
+   *
+   * 但"原始尺寸"和"能不能更平滑"是两件事。板子只有 960×600 个像素，
+   * 抗锯齿只能靠 1 个像素的混合去表现边缘 —— 那是物理上限，再改渲染器
+   * 也就这样。想在桌面屏上看得更平滑，只能用超采样：让 LVGL 按 1920×1200
+   * 真画一遍（坐标、线宽、字号都 ×2），再由浏览器把它精确降到 960 物理像素。
+   * 这样每 1 个显示像素由 4 个渲染像素平均出来，边缘就平了，而界面大小不变。
+   *
+   * 默认仍是原始像素 —— 那才是真机输出。高清是给"看细节"用的，不记忆。
+   */
+  simWant = 1;   /* 固定从原始尺寸开始 */
+
+  /*
+   * 服务地址是要"找"出来的，不能假定页面就是它托管的。
+   * 以前这里写死相对路径 api/sim——只有从 http://localhost:5178 打开才成立。
+   * 从 file:// 打开、或从 IDE 的预览面板打开（那个服务器只读，POST 一律 403），
+   * 按钮就废了。现在按优先级探测，服务端开了 CORS，跨源也能连。
+   */
+  function simSaved() {
+    try { return localStorage.getItem('lvgl.sim.base') || ''; } catch (e) { return ''; }
+  }
+  function simRemember(base) {
+    try {
+      if (base) localStorage.setItem('lvgl.sim.base', base);
+      else localStorage.removeItem('lvgl.sim.base');
+    } catch (e) { /* 隐私模式写不了，无所谓 */ }
+  }
+
+  function pingBase(base) {
+    return new Promise(function (resolve) {
+      var ctl = typeof AbortController === 'function' ? new AbortController() : null;
+      var timer = setTimeout(function () { if (ctl) ctl.abort(); }, 600);
+      fetch((base || '') + '/api/ping', { cache: 'no-store', signal: ctl ? ctl.signal : undefined })
+        .then(function (r) { return r.ok ? r.json() : null; })
+        .then(function (j) { clearTimeout(timer); resolve(j && j.ok ? base : null); })
+        .catch(function () { clearTimeout(timer); resolve(null); });
+    });
+  }
+
+  function simDiscover() {
+    var cands = [];
+    var saved = simSaved();
+    if (saved) cands.push(saved);
+    if (location.protocol === 'http:' || location.protocol === 'https:') cands.push('');
+    SIM_PORTS.forEach(function (p) { cands.push('http://127.0.0.1:' + p); });
+    cands = cands.filter(function (v, i) { return v === '' || cands.indexOf(v) === i; });
+
+    /*
+     * 串行、命中即停。并行看着快，但每个连不上的端口都在控制台留一条
+     * ERR_CONNECTION_REFUSED，打开一页冒四条红字，用户会以为软件坏了。
+     */
+    var i = 0;
+    function next() {
+      if (i >= cands.length) { simBase = null; return Promise.resolve(null); }
+      var c = cands[i++];
+      return pingBase(c).then(function (hit) {
+        if (hit === null) return next();
+        simBase = hit;
+        simRemember(hit);
+        return hit;
+      });
+    }
+    return next();
+  }
+
+  function simLabel(base) {
+    return base ? base.replace(/^https?:\/\//, '') : '同源';
+  }
+
+  /* ---------------------------------------------------------------- 提示条 */
+
+  var toastTimer = 0;
+  function toast(msg, kind, ms) {
+    if (!toastEl) return;
+    toastEl.textContent = msg;
+    toastEl.className = 'toast' + (kind ? ' is-' + kind : '');
+    toastEl.hidden = false;
+    clearTimeout(toastTimer);
+    /* 报错不自动消失：gcc 的定位信息要留得住，让人能复制 */
+    if (kind === 'bad') return;
+    toastTimer = setTimeout(function () { toastEl.hidden = true; }, ms || 2600);
+  }
+
+  /* ---------------------------------------------------------------- 编译 */
+
+  /*
+   * 这份指纹只要用来回答一个问题："现在屏幕上的设计，还是刚才编译过的那份吗？"
+   * 点编译、点运行时各算一次（一次 stringify，几毫秒），不在渲染循环里算 ——
+   * 拖拽时每帧 stringify 一百多 KB 的文档会掉帧。
+   */
+  function simDocSig() {
+    try {
+      return JSON.stringify({ d: state.doc, s: state.activeScreenId, k: simWant });
+    } catch (e) { return ''; }
+  }
+
+  function simSetBuild(st, info) {
+    if (!simBuildBtn) return;
+    simBuildBtn.classList.remove('is-ok', 'is-bad');
+    simBuildBtn.disabled = false;
+    if (st === 'busy') {
+      simBuildTxt.textContent = '编译中…';
+      simBuildBtn.disabled = true;
+      simBuildBtn.title = '正在生成 C 代码并调用 gcc…';
+    } else if (st === 'ok') {
+      simBuildTxt.textContent = '已编译';
+      simBuildBtn.classList.add('is-ok');
+      simBuildBtn.title = (info ? info.w + '×' + info.h + ' · ' + info.ms + ' ms · ' +
+        Math.round((info.bytes || 0) / 1024) + ' KB' : '') +
+        '\n点「运行」可直接启动，不会重新编译';
+    } else if (st === 'bad') {
+      simBuildTxt.textContent = '编译失败';
+      simBuildBtn.classList.add('is-bad');
+      simBuildBtn.title = String(info || '').slice(0, 1200);
+    } else {
+      simBuildTxt.textContent = '编译';
+      simBuildBtn.title = '把当前页面编译成可执行文件（只编译，不运行）';
+    }
+  }
+
+  /*
+   * 编译 = POST /api/build。服务端只出 exe，不 spawn。
+   * 它和「运行」用同一个缓存键（文档 + 页面 + 采样倍数），
+   * 所以编译完再点运行是直接起进程，不会白等一次 gcc。
+   */
+  function simCompile(quiet) {
+    if (simBuildBusy) return Promise.resolve(null);
+    simBuildBusy = true;
+    var sig = simDocSig();
+    simSetBuild('busy');
+
+    return simDiscover().then(function () {
+      if (simBase === null) throw new Error('没找到编译服务，先运行 node sim/server.js');
+      var screen = currentScreen();
+      return fetch((simBase || '') + '/api/build', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ doc: state.doc, screenId: screen.id, scale: simWant })
+      });
+    }).then(function (r) {
+      if (!r.ok) throw new Error('HTTP ' + r.status);
+      return r.json();
+    }).then(function (j) {
+      simBuildBusy = false;
+      if (!j.ok) throw new Error(j.error || '编译失败');
+      simBuiltSig = sig;
+      simSetBuild('ok', j);
+      if (!quiet) {
+        toast('编译完成 · ' + j.w + '×' + j.h + ' · ' + j.ms + ' ms' +
+          (j.cached ? '（命中缓存，没有重编）' : ''), 'ok');
+      }
+      return j;
+    }).catch(function (e) {
+      simBuildBusy = false;
+      simBuiltSig = '';
+      simSetBuild('bad', e.message);
+      if (!quiet) toast('编译失败\n' + e.message, 'bad');
+      return null;
+    });
+  }
+
+  function simSyncBtn() {
+    if (!simRunBtn) return;
+    var off = simBase === null;
+    simRunBtn.classList.toggle('is-off', off);
+    simRunBtn.title = off
+      ? '运行需要本机的编译服务：node sim/server.js（当前没找到）'
+      : '运行真机程序，可以交互' + (simBase ? '（' + simLabel(simBase) + '）' : '');
+    if (simBuildBtn && off && !simBuildBusy) {
+      simBuildBtn.classList.toggle('is-off', true);
+      simBuildBtn.title = '编译需要本机的编译服务：node sim/server.js（当前没找到）';
+    } else if (simBuildBtn && !off && !simBuildBtn.classList.contains('is-ok') &&
+               !simBuildBtn.classList.contains('is-bad')) {
+      simBuildBtn.classList.remove('is-off');
+    }
+  }
+
+  /* ---------------------------------------------------------------- 帧解析 */
+
+  /*
+   * 帧格式：'F' + x,y,w,h（各 u16 LE）+ w*h*4 字节 RGBA。
+   * 一个 chunk 里可能有半帧（TCP 不保证边界），也可能有好几帧（一次 flush
+   * 常常吐出好几条带子）。所以必须有一个跨 chunk 的残留缓冲。
+   */
+  function simPush(chunk) {
+    var buf;
+    if (simRx && simRx.length) {
+      buf = new Uint8Array(simRx.length + chunk.length);
+      buf.set(simRx, 0);
+      buf.set(chunk, simRx.length);
+    } else {
+      buf = chunk;
+    }
+
+    var off = 0;
+    while (buf.length - off >= 9) {
+      if (buf[off] !== 0x46) { off++; continue; }   /* 不是 'F'：丢一个字节重新对齐 */
+      var w = buf[off + 5] | (buf[off + 6] << 8);
+      var h = buf[off + 7] | (buf[off + 8] << 8);
+      if (!w || !h) { off++; continue; }
+      var need = 9 + w * h * 4;
+      if (buf.length - off < need) break;
+
+      var x = buf[off + 1] | (buf[off + 2] << 8);
+      var y = buf[off + 3] | (buf[off + 4] << 8);
+      var img = simCanvas.getContext('2d').createImageData(w, h);
+      img.data.set(buf.subarray(off + 9, off + need));
+      simCanvas.getContext('2d').putImageData(img, x, y);
+      simFrames++;
+      off += need;
+    }
+    simRx = buf.subarray(off);
+  }
+
+  /* -------------------------------------------------------------- 显示倍率 */
+
+  /*
+   * 缩放这件事只有一条规矩：**一个设备像素必须正好铺满 n×n 个物理像素**。
+   * 差一点，浏览器就得插值 —— 那是"糊"；或者最近邻硬凑 —— 那是"锯齿"。
+   * 两者是同一个错误的两面，光把 CSS 锁成设备像素数只解决了一半。
+   *
+   * 为什么：devicePixelRatio=1.25 的屏上（Windows 125% 很常见），
+   * CSS 写 960px 实际落在 1200 个物理像素上 = 设备像素的 1.25 倍。
+   * 非整数 → 有的像素被复制成 2 个、有的 1 个 → 竖笔画的宽度一列粗一列细，
+   * 看上去就是锯齿。正确的 CSS 尺寸 = 设备像素 × n / dpr：
+   *   960 × 1 / 1.25 = 768px  → 物理 960，像素精确，视觉大小和 dpr=1 时一模一样。
+   *
+   * n 只取 1 或 2（再大就是单纯放大），且永不小于 1（缩小同样破坏 1:1）。
+   * 放不下就让 .sim-body 滚动，不压画面。
+   */
+  function simDpr() { return window.devicePixelRatio || 1; }
+
+  /*
+   * 显示这一侧只有一件事：**一个画布像素落在整数个物理像素上**。
+   * 渲染分辨率不归它管 —— 1× 是服务端出 960×600，2× 是服务端按 1920×1200
+   * 重新画一遍（见 sim/scale.js）。这里只把 w/dpr 铺开：
+   * CSS 768 + dpr 1.25 正好落在 960 个物理像素上，既不插值也不硬凑。
+   */
+  function simFit() {
+    var w = simCanvas.width, h = simCanvas.height;
+    if (!w || !h) return;
+    var dpr = simDpr();
+    /*
+     * 画布宽 / (dpr × 采样倍数) = 该占多少 CSS 像素。
+     * 画布 1920、采样 2、dpr 1 → 960 CSS px = 960 物理像素，和原始尺寸一样大。
+     * 两位小数够用：dpr 1.25 时结果仍是有限小数，误差 < 0.005 CSS px。
+     */
+    var cw = w / (dpr * simWant);
+    var ch = h / (dpr * simWant);
+    simCanvas.style.width = (Math.round(cw * 100) / 100) + 'px';
+    simCanvas.style.height = (Math.round(ch * 100) / 100) + 'px';
+    /*
+     * 降采样的方式决定成败。
+     * 1:1 时必须 pixelated —— 让浏览器别碰它，一个像素对一个像素。
+     * 超采样时必须 auto —— 要的就是那圈双线性平均；pixelated 会退化成
+     * 最近邻抽点，1920 里直接丢一半，比 1:1 还糟。
+     */
+    simCanvas.style.imageRendering = simWant > 1 ? 'auto' : 'pixelated';
+    if (simZoomBtn) {
+      simZoomBtn.hidden = false;
+      simZoomBtn.textContent = simWant > 1 ? '高清' : '原始';
+      simZoomBtn.title = simWant > 1
+        ? '超采样：LVGL 按 ' + w + '×' + h + ' 重画了一遍（坐标/线宽/字号都乘过），' +
+          '再降到 ' + Math.round(cw) + 'px 显示 —— 界面大小不变，边缘更平。点击回到原始像素'
+        : '原始像素：LVGL 画 ' + w + '×' + h + '，一个设备像素对一个物理像素，' +
+          '和烧到板子上一致。点击切到超采样（要重新编译，几秒）';
+    }
+  }
+
+  /*
+   * 切倍数 = 换一份可执行文件，不是改 CSS。
+   * 早先是把 canvas 的 CSS 宽乘 2 —— 那等于把 960 的位图拉成 1920，
+   * 颗粒一起放大，看着就是锯齿。真正的 2× 要重新渲染。
+   */
+  function simRestart(scale) {
+    if (simAbort) { try { simAbort.abort(); } catch (e) {} }
+    simAbort = null;
+    simSession = null;
+    simRx = null;
+    simCanvas.hidden = true;
+    /*
+     * 先把忙标志放开再开新的：旧请求的 .catch/.then 是异步收尾，
+     * 它会在后面把 simBusy 写回 false —— 那是上一轮的收尾，不该影响这一轮。
+     * startLive 里的 simRun 单调递增，就是为了让那次收尾认出"我已经过气了"。
+     */
+    simBusy = false;
+    simWant = scale;
+    startLive(scale);
+  }
+
+  if (simZoomBtn) {
+    simZoomBtn.addEventListener('click', function () {
+      simRestart(simWant === 1 ? 2 : 1);
+    });
+  }
+
+  /* 窗口/屏幕变了要重算：缩放比例先落到 css px，再乘 dpr 才是物理像素 */
+  var simFitTimer = 0;
+  window.addEventListener('resize', function () {
+    if (simCanvas.hidden) return;
+    clearTimeout(simFitTimer);
+    simFitTimer = setTimeout(simFit, 120);
+  });
+
+  /* ---------------------------------------------------------------- 输入 */
+
+  function simPoint(e) {
+    var box = simCanvas.getBoundingClientRect();
+    /* 画布按整数个物理像素显示过，屏幕坐标要换算回设备像素 */
+    var k = simCanvas.width / box.width;
+    return {
+      x: Math.round((e.clientX - box.left) * k),
+      y: Math.round((e.clientY - box.top) * k)
+    };
+  }
+
+  var simLastMove = 0;
+  var simInputs = 0;
+  function simInput(t, p) {
+    if (!simSession || !p) return;
+    simInputs++;
+    fetch((simBase || '') + '/api/input', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ session: simSession, t: t, x: p.x, y: p.y })
+    }).catch(function () { /* 进程没了就没了，下一次点击会重开会话 */ });
+  }
+
+  /* ---------------------------------------------------------------- 生命周期 */
+
+  function simClose() {
+    simModal.hidden = true;
+    if (simAbort) { try { simAbort.abort(); } catch (e) {} }
+    simAbort = null;
+    simSession = null;
+    simRx = null;
+    simCanvas.hidden = true;
+    simHint.hidden = true;
+    if (simZoomBtn) simZoomBtn.hidden = true;
+    /* 关掉就回到原始尺寸：临时按过 2× 不该带到下一次打开 */
+    simWant = 1;
+  }
+
+  function simFail(msg, link) {
+    simWait.hidden = true;
+    simCanvas.hidden = true;
+    simHint.hidden = true;
+    if (simZoomBtn) simZoomBtn.hidden = true;
+    simErr.hidden = false;
+    simErr.textContent = msg;
+    if (link) {
+      var a = document.createElement('a');
+      a.className = 'sim-link';
+      a.href = link.href;
+      a.target = '_blank';
+      a.rel = 'noopener';
+      a.textContent = link.text;
+      simErr.appendChild(a);
+    }
+  }
+
+  function startLive(scale) {
+    if (simBusy) return;
+    simBusy = true;
+    var myRun = ++simRun;
+    /* 这个函数会被直接当 click 处理器绑上，第一个参数是事件对象 —— 只认数字 */
+    if (typeof scale === 'number' && isFinite(scale) && scale > 0) simWant = Math.round(scale);
+    /* 切倍数要重编，比直接开慢；说清楚在等什么，别让人以为卡住 */
+    var slow = simWant > 1;
+    simModal.hidden = false;
+    simCanvas.hidden = true;
+    simErr.hidden = true;
+    simHint.hidden = true;
+    if (simZoomBtn) simZoomBtn.hidden = true;
+    simWait.hidden = false;
+    simWait.textContent = slow ? ('正在按 ' + simWant + '× 重新渲染（首次要编译，几秒）…')
+                               : '正在查找模拟器…';
+    simMeta.textContent = '';
+    simFrames = 0;
+
+    var s = currentScreen();
+    var body = { doc: state.doc, screenId: s.id, scale: simWant };
+
+    var ready = (simBase === undefined) ? simDiscover() : Promise.resolve(simBase);
+
+    ready.then(function (base) {
+      simSyncBtn();
+      if (!base && base !== '') throw new Error('offline');
+      /*
+       * 编译过就直接说"启动"。
+       * 已经编好了还写"正在编译"，用户会以为按钮没生效。
+       */
+      var warmed = simBuiltSig && simBuiltSig === simDocSig();
+      simWait.textContent = warmed
+        ? '正在启动设备…'
+        : (simWant > 1 ? '正在编译高清版本（1920×1200，首次要重新生成 2× 字体）…'
+                       : '正在编译并启动设备…');
+
+      simAbort = new AbortController();
+      return fetch(base + '/api/live', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+        signal: simAbort.signal
+      }).then(function (r) {
+        if (!r.ok) {
+          return r.text().then(function (t) {
+            var err = new Error(String(t || '').slice(0, 400) || ('HTTP ' + r.status));
+            err.status = r.status;
+            throw err;
+          });
+        }
+
+        var sid = r.headers.get('X-Sim-Session');
+        var w = Number(r.headers.get('X-Sim-W'));
+        var h = Number(r.headers.get('X-Sim-H'));
+        simSession = sid;
+        simCanvas.width = w;
+        simCanvas.height = h;
+        simFit();                 /* 只按整数倍显示，见 simFit 的注释 */
+        simRx = null;
+
+        simWait.hidden = true;
+        simCanvas.hidden = false;
+        simHint.hidden = false;
+        simMeta.textContent = w + ' × ' + h + ' · LVGL 9.5 · 实时' +
+          (simWant > 1 ? ' · ' + simWant + '× 渲染' : '') +
+          (base ? ' · ' + simLabel(base) : '');
+
+        /* 读流：一直读到进程结束或用户关掉浮层 */
+        var reader = r.body.getReader();
+        function pump() {
+          reader.read().then(function (chunk) {
+            if (chunk.done) return;
+            simPush(chunk.value);
+            pump();
+          }).catch(function () { /* abort 会走到这里，正常 */ });
+        }
+        pump();
+      });
+    }).catch(function (e) {
+      if (e.name === 'AbortError') return;
+      var msg = e.message || '';
+      if (msg === 'offline') {
+        simFail('没找到模拟器服务。\n\n' +
+          '真机运行要用本机的 gcc 把 LVGL 编译出来，得先起这个进程：\n' +
+          '    node sim/server.js\n\n' +
+          '起来后点这里的链接，或者再点一次「真机」——不用刷新页面。',
+          { href: 'http://127.0.0.1:5178/', text: '打开 http://127.0.0.1:5178' });
+      } else if (e.status === 403 || e.status === 404 || e.status === 405) {
+        simFail('这个地址拒绝了请求（HTTP ' + e.status + '）。\n\n' +
+          '当前页面是从 ' + (location.origin === 'null' ? 'file://' : location.origin) +
+          ' 打开的，它的服务器不转发 POST。\n' +
+          '真机请求应该直连模拟器服务：http://127.0.0.1:5178\n' +
+          '（如果服务没起，先跑 node sim/server.js）');
+      } else {
+        simFail('启动失败：\n' + msg);
+      }
+    }).then(function () {
+      if (myRun === simRun) simBusy = false;   /* 过气的那一轮不要动新会话 */
+    });
+  }
+
+  /*
+   * 给测试留的观察口。
+   * 断言"真的在跑"不能只看 canvas 非空——首帧也是非空的。
+   * 要看的是"有没有新帧进来"，那就得能读到计数。
+   */
+  /*
+   * 调试出口：自动化脚本和浏览器控制台都要能看见"文档现在长什么样"。
+   * 之前排多画板的 bug 时，就是因为看不到 doc 才只能靠猜。
+   */
+  window.__doc = function () { return state.doc; };
+  window.__ui = function () { return { active: state.activeScreenId, selected: state.selectedId, zoom: state.zoom }; };
+
+  window.__simStats = function () {
+    return { frames: simFrames, inputs: simInputs, session: simSession,
+             base: simBase, live: !simCanvas.hidden };
+  };
+
+  /* 启动时静默探一次：按钮上先给出"能不能用"，别等用户点了才发现 */
+  setTimeout(function () {
+    if (simBase !== undefined) return;
+    simDiscover().then(simSyncBtn);
+  }, 400);
+
+  // ---------------------------------------------------------------- 绑定
+
+  document.getElementById('btn-undo').addEventListener('click', undo);
+  document.getElementById('btn-redo').addEventListener('click', redo);
+  document.getElementById('btn-del').addEventListener('click', deleteSelected);
+  document.getElementById('btn-dup').addEventListener('click', duplicateSelected);
+  document.getElementById('btn-save').addEventListener('click', saveJSON);
+  document.getElementById('btn-demo').addEventListener('click', loadDemo);
+  /* 别直接把 startLive 挂上去：它的第一个参数是 scale，事件对象会把 simWant 污染成 NaN */
+  if (simBuildBtn) {
+    simBuildBtn.addEventListener('click', function () { simCompile(); });
+  }
+
+  if (simRunBtn) {
+    simRunBtn.addEventListener('click', function () {
+      /*
+       * 设计改过而产物还是旧的 —— 服务端会自己发现并重编（key 变了），
+       * 但那要多等几秒。先说一声，免得以为卡住了。
+       */
+      if (simBuiltSig && simBuiltSig !== simDocSig()) {
+        simSetBuild('idle');
+        toast('设计已改动，运行前会重新编译', '', 2200);
+      }
+      startLive(simWant);
+    });
+  }
+
+  /*
+   * 鼠标事件直接转给真 LVGL：D=按下 U=抬起 M=移动。
+   * 移动节流到 30fps —— 往上抬只会让 UDP 群发，LVGL 一帧也只处理一次。
+   */
+  simCanvas.addEventListener('mousedown', function (e) {
+    e.preventDefault();
+    simInput('D', simPoint(e));
+  });
+  simCanvas.addEventListener('mouseup', function (e) { simInput('U', simPoint(e)); });
+  simCanvas.addEventListener('mouseleave', function (e) { simInput('U', simPoint(e)); });
+  simCanvas.addEventListener('mousemove', function (e) {
+    var now = Date.now();
+    if (now - simLastMove < 33) return;
+    simLastMove = now;
+    simInput('M', simPoint(e));
+  });
+  /* 触摸屏也走同一套：真机上手指就是指针 */
+  simCanvas.addEventListener('touchstart', function (e) {
+    if (!e.touches[0]) return;
+    e.preventDefault();
+    simInput('D', simPoint(e.touches[0]));
+  }, { passive: false });
+  simCanvas.addEventListener('touchmove', function (e) {
+    if (!e.touches[0]) return;
+    e.preventDefault();
+    simInput('M', simPoint(e.touches[0]));
+  }, { passive: false });
+  simCanvas.addEventListener('touchend', function (e) {
+    if (!e.changedTouches[0]) return;
+    simInput('U', simPoint(e.changedTouches[0]));
+  });
+  document.getElementById('btn-sim-close').addEventListener('click', simClose);
+  simModal.addEventListener('click', function (e) { if (e.target === simModal) simClose(); });
+  document.addEventListener('keydown', function (e) {
+    if (e.key === 'Escape' && !simModal.hidden) simClose();
+  });
+  document.getElementById('btn-load').addEventListener('click', function () {
+    document.getElementById('file-load').click();
+  });
+  document.getElementById('file-load').addEventListener('change', function (e) {
+    if (e.target.files[0]) loadJSON(e.target.files[0]);
+    e.target.value = '';
+  });
+
+  /* 方向按"行在列表里的位置"来：上 = 往上走一行，与拖拽一致 */
+  document.getElementById('btn-layer-up').addEventListener('click', function () { moveLayer(-1); });
+  document.getElementById('btn-layer-down').addEventListener('click', function () { moveLayer(1); });
+
+  document.getElementById('btn-zoom-out').addEventListener('click', function () { zoomStep(-1); });
+  document.getElementById('btn-zoom-in').addEventListener('click', function () { zoomStep(1); });
+  document.getElementById('btn-zoom-reset').addEventListener('click', resetView);
+  document.getElementById('btn-zoom-fit').addEventListener('click', fitZoom);
+
+  /*
+   * 滚轮缩放。
+   *
+   * 必须累积 delta 再判档：触控板一次轻扫会连发几十个 deltaY=1~3 的事件，
+   * 每来一个就跳一档的话，手指轻轻一划就从 100% 冲到 300%。
+   * 所以攒够 WHEEL_STEP 才走一档；停手 160ms 后清零余量，
+   * 否则反向滚动时要先把余量抵消掉，手感发木。
+   *
+   * 拖拽控件过程中不缩放：节点坐标是按缩放比折算的，
+   * 中途换比例会让这次拖动的基准失真。
+   */
+  var WHEEL_STEP = 48;
+  var wheelAcc = 0;
+  var wheelResetTimer = 0;
+
+  stageEl.addEventListener('wheel', function (e) {
+    if (drag) return;
+
+    /* Shift + 滚轮 = 纵向平移：放大到溢出时得有办法挪视野 */
+    if (e.shiftKey) {
+      e.preventDefault();
+      stageEl.scrollTop += e.deltaY || e.deltaX;
+      return;
+    }
+
+    /*
+     * 触控板左右滑（deltaX 为主）也当平移，别让它触发缩放——
+     * 用户想横向看画布，结果画布一路缩小，非常难受。
+     */
+    if (Math.abs(e.deltaX) > Math.abs(e.deltaY)) {
+      e.preventDefault();
+      stageEl.scrollLeft += e.deltaX;
+      return;
+    }
+
+    e.preventDefault();
+
+    /* deltaMode: 0=像素 1=行 2=页。后两种折成像素，否则鼠标滚一格只走 1 */
+    var unit = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? stageEl.clientHeight : 1;
+    wheelAcc += e.deltaY * unit;
+
+    var anchor = { x: e.clientX, y: e.clientY };
+    /*
+     * 一个事件最多走一档：鼠标滚一格 deltaY 就是 100~120，
+     * 按 while 摊的话滚一格会连跳两档（100/48 = 2.08）。
+     */
+    if (Math.abs(wheelAcc) >= WHEEL_STEP) {
+      var dir = wheelAcc > 0 ? -1 : 1;   /* 往下滚 = 缩小，和 PS / Figma 一致 */
+      wheelAcc = 0;
+      zoomStep(dir, anchor);
+    }
+
+    clearTimeout(wheelResetTimer);
+    wheelResetTimer = setTimeout(function () { wheelAcc = 0; }, 160);
+  }, { passive: false });
+
+  document.getElementById('btn-style-new').addEventListener('click', newStyle);
+
+  document.getElementById('btn-code').addEventListener('click', function () {
+    appEl.classList.toggle('coder-open');
+    if (appEl.classList.contains('coder-open')) renderCodeBody();
+  });
+  document.getElementById('btn-close-code').addEventListener('click', function () {
+    appEl.classList.remove('coder-open');
+  });
+
+  document.getElementById('btn-copy').addEventListener('click', function () {
+    var entry = state.raw[state.tabKey];
+    var text = entry ? entry.text : '';
+    var b = document.getElementById('btn-copy');
+    var done = function (ok) {
+      b.textContent = ok ? '已复制' : '复制失败';
+      setTimeout(function () { b.textContent = '复制'; }, 1000);
+    };
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).then(function () { done(true); }, function () { done(false); });
+    } else {
+      done(false);
+    }
+  });
+
+  document.getElementById('sel-res').addEventListener('change', function (e) {
+    var parts = e.target.value.split('x');
+    var s = currentScreen();
+    s.w = Number(parts[0]);
+    s.h = Number(parts[1]);
+    pushHistory();
+    renderAll();
+  });
+
+  document.addEventListener('keydown', function (e) {
+    var t = e.target;
+    if (t && /^(INPUT|SELECT|TEXTAREA)$/.test(t.tagName)) return;
+
+    var meta = e.ctrlKey || e.metaKey;
+
+    if (meta && e.key.toLowerCase() === 'z') {
+      e.preventDefault();
+      if (e.shiftKey) redo(); else undo();
+      return;
+    }
+    if (meta && e.key.toLowerCase() === 'y') { e.preventDefault(); redo(); return; }
+    if (meta && e.key.toLowerCase() === 'd') { e.preventDefault(); duplicateSelected(); return; }
+    /* 缩放：Ctrl + / Ctrl - / Ctrl 0。键盘上 "+" 要按 shift，所以键值可能是 = 或 + */
+    if (meta && (e.key === '+' || e.key === '=')) { e.preventDefault(); zoomStep(1); return; }
+    if (meta && (e.key === '-' || e.key === '_')) { e.preventDefault(); zoomStep(-1); return; }
+    if (meta && e.key === '0') { e.preventDefault(); resetView(); return; }
+    if (e.key === 'Delete' || e.key === 'Backspace') { e.preventDefault(); deleteSelected(); return; }
+
+    if (e.key === 'Escape') { state.styleEdit = null; select(null); return; }
+
+    var nudge = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[e.key];
+    if (nudge) {
+      var found = IR.findNode(currentScreen().root, state.selectedId);
+      if (!found || found.node.isScreen) return;
+      e.preventDefault();
+      var step = e.shiftKey ? 10 : 1;
+      found.node.x = (Number(found.node.x) || 0) + nudge[0] * step;
+      found.node.y = (Number(found.node.y) || 0) + nudge[1] * step;
+      sync();
+      refreshGeom(found.node);
+      pushHistory();
+    }
+  });
+
+  // ---------------------------------------------------------------- 启动
+
+  state.history.reset(state.doc);
+  buildPalette();
+  state.selectedId = state.doc.screens[0].root.children[0]
+    ? state.doc.screens[0].root.children[0].id : null;
+  state.tabKey = 'screen:' + state.activeScreenId;
+  renderAll();
+  layoutStage();
+  setZoom(100);
+  centerStage();
+
+  /*
+   * 舞台尺寸会变：窗口缩放、代码抽屉开合都会改高度。
+   * 留白要跟着重算，否则抽屉一开，可滚范围就不够了。
+   * 高度变了之后把视野带回中心（分页条和画布一起），
+   * 不然用户会看到画布贴在某个角上。
+   */
+  var stageRaf = 0;
+  function onStageResize() {
+    cancelAnimationFrame(stageRaf);
+    stageRaf = requestAnimationFrame(function () {
+      layoutStage();
+      centerStage();
+    });
+  }
+  if (window.ResizeObserver) new ResizeObserver(onStageResize).observe(stageEl);
+  else window.addEventListener('resize', onStageResize);
+
+  if (location.hash === '#code') appEl.classList.add('coder-open');
+})(window);

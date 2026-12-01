@@ -1,0 +1,430 @@
+/*
+ * preview.css —— 画布上的控件渲染
+ *
+ * 这里模拟的是 LVGL 9.5 的真实绘制，不是编辑器的设计语言。
+ * 因此刻意用固定色值、不引用编辑器的 --accent 等变量：
+ * 换编辑器主题不应该让用户的设计稿跟着变。
+ */
+
+/* =================================================================
+   预览元素：LVGL 9.5 全量控件的视觉近似
+   ================================================================= */
+
+/* =================================================================
+   元素基座
+   .el 是"用户设计稿里的一个对象"，靠 left/top 绝对定位，
+   和编辑器自己的 flex 布局完全无关。
+   ================================================================= */
+
+.el { position: absolute; }
+.el.obj { overflow: hidden; background: #ffffff; border: 2px solid #e0e0e0; border-radius: 12px; }
+
+/*
+ * 模糊层。见 preview.js 里 applyBlur 的注释：
+ * 子控件必须保持清晰，所以不能给对象本身加 filter，只能用一层 backdrop-filter。
+ */
+.el-blur {
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  border-radius: inherit;
+}
+
+.el.label {
+  white-space: pre;
+  line-height: 1.25;
+  color: #212121;
+  pointer-events: auto;
+}
+.el.label.centered {
+  left: 50% !important;
+  top: 50% !important;
+  transform: translate(-50%, -50%);
+}
+
+.el.button {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  background: #2196f3;
+  color: #ffffff;
+  border-radius: 16px;
+  box-shadow: 0 4px 3px rgba(158, 158, 158, .5);
+}
+
+.el.slider {
+  display: flex;
+  align-items: center;
+  overflow: visible;
+  background: rgba(33, 150, 243, .2);
+  border-radius: 999px;
+}
+.el.slider .slider-ind {
+  height: 100%;
+  position: relative;
+  border-radius: inherit;
+  min-width: 0;
+  background: #2196f3;
+}
+.el.slider .slider-knob {
+  position: absolute;
+  right: 0;
+  top: 50%;
+  transform: translate(50%, -50%);
+  width: 18px; height: 18px;
+  border-radius: 50%;
+  background: #2196f3;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, .35);
+}
+
+.el.bar { overflow: hidden; background: rgba(33, 150, 243, .2); border-radius: 999px; }
+.el.bar .bar-ind { height: 100%; border-radius: inherit; background: #2196f3; }
+
+/* LVGL 的开关是胶囊形：轨道圆角等于高度的一半，不设 radius 也应该是圆的 */
+.el.switch { position: absolute; border-radius: 999px; background: #e0e0e0; }
+.el.switch.checked { background: #2196f3; }
+.el.switch .switch-knob {
+  position: absolute;
+  top: 50%;
+  left: 4px;
+  height: calc(100% - 8px);
+  aspect-ratio: 1 / 1;
+  border-radius: 50%;
+  background: #ffffff;
+  transform: translateY(-50%);
+  transition: left .12s ease;
+}
+.el.switch.checked .switch-knob { left: calc(100% - 4px); transform: translate(-100%, -50%); }
+
+.el.checkbox { display: flex; align-items: center; gap: 8px; }
+.el.checkbox .cb-box {
+  width: 18px; height: 18px;
+  border: 2px solid #2196f3;
+  border-radius: 6px;
+  background: #ffffff;
+  flex: none;
+  position: relative;
+}
+.el.checkbox.checked .cb-box { background: #2196f3; border-color: #2196f3; }
+.el.checkbox.checked .cb-box::after {
+  content: '\2713';
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  color: #ffffff;
+  font-size: 11px;
+  line-height: 1;
+}
+.el.checkbox .cb-label { white-space: pre; }
+
+.el.arc { border-radius: 50%; }
+.el.arc .arc-knob {
+  position: absolute;
+  width: 22px; height: 22px;
+  border-radius: 50%;
+  background: #2196f3;
+  pointer-events: none;
+}
+
+.el.image {
+  display: grid; place-items: center;
+  border: 1px dashed #9e9e9e;
+  color: #9e9e9e;
+  font-size: 11px;
+  overflow: hidden;
+}
+
+/* ---- 线条 ---- */
+.el.line { pointer-events: none; }
+.el.line svg { width: 100%; height: 100%; overflow: visible; }
+
+/* ---- LED ---- */
+.el.led {
+  border-radius: 50%;
+  background: #34c759;
+  box-shadow: 0 0 8px rgba(52, 199, 89, .7);
+}
+
+/* ---- 下拉框 ---- */
+.el.dropdown {
+  background: #ffffff;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 10px;
+  font-size: 14px;
+  color: #212121;
+  overflow: hidden;
+}
+.el.dropdown .dd-caret { color: inherit; font-size: 11px; margin-left: 6px; }
+
+/* ---- 滚轮 ---- */
+.el.roller {
+  background: #ffffff;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  overflow: hidden;
+  font-size: 14px;
+  color: #212121;
+}
+.el.roller .rl-row {
+  text-align: center;
+  padding: 1px 0;
+  opacity: .45;
+  white-space: nowrap;
+}
+.el.roller .rl-row.sel { opacity: 1; font-weight: 600; color: #fff; background: #2196f3; }
+
+/* ---- 输入框 / 数字框 ---- */
+.el.textarea {
+  background: #ffffff;
+  display: flex;
+  align-items: center;
+  padding: 0 10px;
+  font-size: 14px;
+  color: #212121;
+  overflow: hidden;
+}
+.el.textarea .ta-text { white-space: pre; }
+.el.textarea .ta-text.ph { color: #616161; }
+.el.textarea.spinbox .ta-text { font-variant-numeric: tabular-nums; }
+
+/* ---- 键盘 ---- */
+.el.keyboard {
+  display: flex;
+  flex-wrap: wrap;
+  align-content: flex-start;
+  gap: 2px;
+  padding: 4px;
+  box-sizing: border-box;
+}
+.el.keyboard .kb-key {
+  flex: 1 1 8%;
+  min-width: 0;
+  height: 20%;
+  min-height: 16px;
+  display: grid;
+  place-items: center;
+  background: #e0e0e0;
+  border-radius: 6px;
+  color: #212121;
+  font-size: 9px;
+}
+
+/* ---- 刻度 ---- */
+.el.scale { position: absolute; }
+.el.scale .sc-tick {
+  position: absolute;
+  width: 1px;
+  height: 6px;
+  background: #212121;
+  transform: translateX(-50%);
+  top: 0;
+}
+.el.scale .sc-tick.major { height: 11px; background: #212121; }
+.el.scale .sc-tick i {
+  position: absolute;
+  top: 12px;
+  left: 50%;
+  transform: translateX(-50%);
+  font-style: normal;
+  font-size: 8px;
+  color: #212121;
+  white-space: nowrap;
+}
+.el.scale .sc-round { display: grid; place-items: center; height: 100%; color: #212121; font-size: 24px; }
+
+/* ---- 图表 ---- */
+.el.chart { overflow: hidden; background: #ffffff; }
+.el.chart svg { width: 100%; height: 100%; display: block; }
+.el.chart.has-grid {
+  background-image:
+    linear-gradient(to right, rgba(224,224,224,.6) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(224,224,224,.6) 1px, transparent 1px);
+  background-size: 25% 33%;
+}
+
+/* ---- 表格 ---- */
+.el.table { background: #ffffff; display: flex; flex-direction: column; overflow: hidden; font-size: 11px; color: #212121; }
+.el.table .tb-row { display: flex; flex: 1; border-bottom: 1px solid #e0e0e0; }
+.el.table .tb-row:last-child { border-bottom: none; }
+.el.table .tb-cell {
+  flex: 1 1 0; min-width: 0;
+  padding: 2px 4px;
+  border-right: 1px solid #e0e0e0;
+  overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
+}
+.el.table .tb-cell:last-child { border-right: none; }
+
+/* ---- 日历 ---- */
+.el.calendar { background: #ffffff; display: flex; flex-direction: column; overflow: hidden; font-size: 11px; color: #212121; }
+.el.calendar .cal-header {
+  padding: 4px 8px;
+  font-size: 11px;
+  color: #212121;
+}
+.el.calendar .cal-grid {
+  flex: 1;
+  display: grid;
+  grid-template-columns: repeat(7, 1fr);
+  align-content: start;
+  padding: 2px;
+  gap: 1px;
+}
+.el.calendar .cal-dow { text-align: center; color: #212121; font-size: 9px; padding: 1px 0; }
+.el.calendar .cal-day {
+  text-align: center;
+  font-size: 9px;
+  padding: 1px 0;
+  border-radius: 2px;
+}
+.el.calendar .cal-day.empty { visibility: hidden; }
+.el.calendar .cal-day.today { background: #2196f3; color: #fff; }
+
+/* ---- 按钮矩阵 ---- */
+.el.btnmatrix { display: flex; flex-direction: column; overflow: hidden; padding: 2px; box-sizing: border-box; }
+.el.btnmatrix .bm-row { display: flex; flex: 1; gap: 2px; margin-bottom: 2px; }
+.el.btnmatrix .bm-row:last-child { margin-bottom: 0; }
+.el.btnmatrix .bm-btn {
+  flex: 1 1 0; min-width: 0;
+  display: grid; place-items: center;
+  background: #e0e0e0;
+  border-radius: 6px;
+  font-size: 11px;
+  color: #212121;
+  overflow: hidden;
+}
+
+/* ---- 列表 ---- */
+.el.list { background: #ffffff; display: flex; flex-direction: column; overflow: auto; padding: 4px; box-sizing: border-box; gap: 2px; }
+.el.list .list-title { font-size: 11px; color: inherit; padding: 2px 6px; font-weight: 600; }
+.el.list .list-item {
+  font-size: 12px;
+  color: #212121;
+  padding: 5px 8px;
+  border-radius: 0;
+  border-bottom: 1px solid #e0e0e0;
+  background: #ffffff;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+
+/* ---- 消息框 ---- */
+.el.msgbox {
+  background: #ffffff;
+  display: flex; flex-direction: column;
+  overflow: hidden; padding: 8px; box-sizing: border-box; gap: 4px;
+}
+.el.msgbox .mb-title { font-size: 13px; font-weight: 600; color: inherit; }
+.el.msgbox .mb-text { font-size: 12px; color: inherit; flex: 1; }
+.el.msgbox .mb-btn {
+  align-self: flex-end;
+  font-size: 11px;
+  color: #212121;
+  padding: 3px 10px;
+  border-radius: 6px;
+  background: #e0e0e0;
+}
+
+/* ---- 菜单 ---- */
+.el.menu { display: flex; flex-direction: column; overflow: hidden; padding: 6px; box-sizing: border-box; background: #ffffff; color: #212121; }
+
+/*
+ * 复合控件内部的零件。.el 默认是 absolute（画布上的控件都靠 left/top 定位），
+ * 不加这两组规则，mb-title / list-item / menu-cont 会全塌成 0x0 叠在左上角。
+ *
+ * 分两类：
+ *   - 纯展示的零件 → static，完全交给父级的 flex 排布
+ *   - 要装用户控件的宿主 → relative，留在文档流里，同时继续当子控件的定位基准
+ *     （这里不能用 static，否则用户在 tabview / win 里加的控件会跑去按外壳定位）
+ */
+.el.msgbox .mb-head > .mb-title,
+.el.msgbox .mb-body > .mb-text,
+.el.msgbox .mb-footer > .mb-btn,
+.el.list > .list-title,
+.el.list > .list-item,
+.el.menu .menu-section,
+.el.menu .menu-cont,
+.el.menu .menu-cont > .label,
+.el.tabview > .tab-bar,
+.el.win > .win-head { position: static; }
+
+.el.msgbox > .mb-head,
+.el.msgbox > .mb-body,
+.el.msgbox > .mb-footer,
+.el.menu .menu-page,
+.el.tabview > .tab-body,
+/* 真机 win 的内容区是独立 lv_obj（card 白底），把主对象的深色盖住 */
+.el.win > .win-body { position: relative; background: #ffffff; }
+
+.el.msgbox > .mb-head { flex: none; }
+.el.msgbox > .mb-body { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.el.msgbox > .mb-footer { flex: none; display: flex; justify-content: flex-end; gap: 6px; }
+.el.msgbox .mb-btn { align-self: auto; }
+.el.msgbox .mb-body > .mb-text { flex: 1; }
+.el.menu .menu-page { display: flex; flex-direction: column; flex: 1; min-height: 0; }
+.el.menu .menu-section { display: flex; flex-direction: column; gap: 1px; }
+.el.menu .menu-cont { display: flex; align-items: center; padding: 4px 8px; border-radius: 4px; color: inherit; }
+.el.menu .menu-cont:hover { background: rgba(0,0,0,.06); }
+
+/* ---- 标签页 ---- */
+.el.tabview { background: #ffffff; display: flex; flex-direction: column; overflow: hidden; }
+.el.tabview .tab-bar {
+  display: flex;
+  gap: 2px;
+  padding: 3px;
+  flex: none;
+}
+.el.tabview .tab-btn {
+  flex: 1 1 0;
+  min-width: 0;
+  display: grid; place-items: center;
+  padding: 4px 6px;
+  border-radius: 3px;
+  font-size: 10px;
+  color: inherit;
+  overflow: hidden;
+}
+.el.tabview .tab-btn.active { background: #2196f3; color: #fff; }
+.el.tabview .tab-btn-inner { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; }
+.el.tabview .tab-body { position: relative; flex: 1; overflow: hidden; }
+.el.tabview .tab-page { position: absolute; inset: 0; display: none; }
+.el.tabview .tab-page.active { display: block; }
+
+/* ---- 磁贴视图 ---- */
+.el.tileview { overflow: hidden; }
+.el.tileview .tile {
+  position: absolute;
+  width: 100%; height: 100%;
+  border: 2px solid #e0e0e0;
+  border-radius: 12px;
+  background: #ffffff;
+  box-sizing: border-box;
+}
+
+/* ---- 窗口 ---- */
+.el.win { background: #ffffff; display: flex; flex-direction: column; overflow: hidden; }
+.el.win .win-head {
+  flex: none;
+  padding: 5px 8px;
+  font-size: 11px;
+  color: inherit;
+}
+.el.win .win-body { flex: 1; position: relative; overflow: hidden; }
+.el.win .win-title { font-size: 11px; }
+
+/* ---- 富文本 / 弧形文字 ---- */
+.el.span { white-space: pre-wrap; }
+.el.arclabel { opacity: .9; }
+.el.arclabel::after {
+  content: ' ⤿';
+  color: #9e9e9e;
+  font-size: 9px;
+}
+
+/* ---- 媒体占位 ---- */
+.el.image.canvas { border-style: solid; border-color: #e0e0e0; background: #ffffff; }
+.el.image.media-tag { font-size: 10px; }

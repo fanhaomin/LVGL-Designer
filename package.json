@@ -1,0 +1,16 @@
+{
+  "name": "lvgl-web-designer",
+  "version": "0.1.0",
+  "private": true,
+  "description": "LVGL 9.5 可视化设计器 —— 画布、代码生成与真机模拟器",
+  "scripts": {
+    "start": "node sim/server.js",
+    "sim:build": "node sim/build.js",
+    "test": "node tools/check.js && node tools/cbuild.js && node tools/drive.js",
+    "sim:test": "node tools/live-test.js",
+    "sim:shot": "node tools/shot-sim.js"
+  },
+  "devDependencies": {
+    "lv_font_conv": "^1.5.3"
+  }
+}
