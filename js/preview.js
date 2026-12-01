@@ -217,7 +217,13 @@
       return;
     }
     var opa = el._opa == null ? 1 : el._opa;
+    /*
+     * _bgImage = 这个元素还铺着背景图（bg_image_src）。
+     * background 简写会把 backgroundImage 一起清掉，所以设过背景图的元素
+     * 改用 background-color / 渐变二选一的长属性写法，图留在上面。
+     */
     if (!el._bg || opa === 0) {
+      if (el._bgImage) { el.style.backgroundColor = 'transparent'; return; }
       /* 不写死 transparent：doc 没设置的属性，外观交给 preview.css 里的
          LVGL 默认主题值 —— 真机上这个位置由 lv_theme_default 决定 */
       el.style.background = '';
@@ -227,9 +233,13 @@
     var dir = el._gdir === 'LV_GRAD_DIR_VER' ? 'to bottom'
       : el._gdir === 'LV_GRAD_DIR_HOR' ? 'to right' : null;
     if (!dir || !el._gcol) {
+      if (el._bgImage) { el.style.backgroundColor = rgba(el._bg, opa); return; }
       el.style.background = rgba(el._bg, opa);
       return;
     }
+
+    /* 渐变和背景图不做叠加（真机是图盖在渐变上），有图时只保底色 */
+    if (el._bgImage) { el.style.backgroundColor = rgba(el._bg, opa); return; }
 
     var a0 = opa * (el._mainOpa == null ? 1 : el._mainOpa);
     var a1 = opa * (el._gradOpa == null ? 1 : el._gradOpa);
@@ -574,6 +584,26 @@
     'lv_obj_set_style_bg_opa': function (el, a) {
       el._opa = opaOf(a[0].v);
       applyBg(el);
+    },
+
+    /*
+     * 任意对象的背景图（页面根、容器、控件都行）。收到的是 &ui_img_xxx，
+     * 查资源表还原位图后铺到元素背景上 —— 与 image 控件共用 paintAsset 的缓存。
+     */
+    'lv_obj_set_style_bg_image_src': function (el, a) {
+      var sym = String(a[0].v == null ? '' : a[0].v).replace(/^&/, '');
+      var asset = assetsBySymbol[sym];
+      if (!asset) {
+        el.style.backgroundImage = '';
+        return;
+      }
+      el._bgImage = true;
+      paintAsset(el, asset);
+    },
+
+    'lv_obj_set_style_bg_image_tiled': function (el, a) {
+      el.style.backgroundRepeat = (a[0].v === true || a[0].v === 'true') ? 'repeat' : 'no-repeat';
+      el.style.backgroundSize = (a[0].v === true || a[0].v === 'true') ? 'auto' : '100% 100%';
     },
 
     'lv_obj_set_style_radius': function (el, a) {

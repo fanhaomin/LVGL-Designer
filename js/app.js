@@ -1153,17 +1153,43 @@
     left.appendChild(code);
     wrap.appendChild(left);
 
-    // 指针类：需要资源或结构，不给假输入框
+    var ctrl = el('div', 'pr-ctrl');
+    var input;
+
+    // 指针类：需要资源或结构，不给假输入框。
+    // 例外：bg_image_src 的值就是资源库里的图片名，任意对象（页面根、容器、
+    // 控件）都能用它铺背景图，C 侧生成 lv_obj_set_style_bg_image_src(&ui_img_xxx)。
     if (p.kind === 'ptr') {
+      if (p.name === 'bg_image_src') {
+        var bgSel = el('select');
+        bgSel.dataset.field = p.name;
+        var bgNone = el('option', null, '（无）');
+        bgNone.value = '';
+        bgSel.appendChild(bgNone);
+        Object.keys(state.doc.assets || {}).sort().forEach(function (n) {
+          var o = el('option', null, n);
+          o.value = n;
+          bgSel.appendChild(o);
+        });
+        bgSel.value = target[p.name] || '';
+        bgSel.addEventListener('change', function () {
+          if (bgSel.value) target[p.name] = bgSel.value;
+          else delete target[p.name];
+          wrap.classList.toggle('unset', !bgSel.value);
+          wrap.classList.toggle('is-set', !!bgSel.value);
+          pushHistory();
+          sync();
+        });
+        ctrl.appendChild(bgSel);
+        wrap.appendChild(ctrl);
+        return wrap;
+      }
       wrap.classList.add('disabled');
       var hint = el('span', 'pr-ptr', '需资源');
       hint.title = p.needsResource || '需要指针/结构体，不能直接填值';
       wrap.appendChild(hint);
       return wrap;
     }
-
-    var ctrl = el('div', 'pr-ctrl');
-    var input;
 
     if (p.kind === 'color') {
       input = el('input');
@@ -1981,9 +2007,16 @@
     state.doc.screens.forEach(function (s) {
       (function walk(n) {
         if (n.src === oldName) n.src = newName;
+        if (n.bg_image_src === oldName) n.bg_image_src = newName;
         (n.children || []).forEach(walk);
       })(s.root);
     });
+    if (state.doc.styles) {
+      Object.keys(state.doc.styles).forEach(function (k) {
+        var st = state.doc.styles[k];
+        if (st && st.bg_image_src === oldName) st.bg_image_src = newName;
+      });
+    }
     pushHistory();
     renderAll();
     renderAssetsPanel();

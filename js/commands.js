@@ -118,7 +118,9 @@
     var ext = [];
     var normal = [];
     (global.LV.PROPS || []).forEach(function (p) {
-      if (p.kind === 'ptr') return;
+      /* ptr 一般需要外部资源/结构体，编辑器填不了；bg_image_src 是例外 ——
+       * 它的值就是资源库里的图片名，面板用资源下拉就能填 */
+      if (p.kind === 'ptr' && p.name !== 'bg_image_src') return;
       if (SKIP_AS_STYLE[p.name]) return;
       (p.ext ? ext : normal).push(p);
     });
@@ -132,6 +134,8 @@
   })();
 
   function styleArg(key, val) {
+    /* 背景图存的是资源名（img_bg），C 侧要的是 &ui_img_bg 指针 */
+    if (key === 'bg_image_src') return PTR('&' + assetVar(val));
     var p = STYLE_PROPS[key];
     return argOf(p ? p.kind : 'int', val);
   }
@@ -237,7 +241,7 @@
     STYLE_ORDER.forEach(function (p) {
       var val = node[p.name];
       if (val === undefined || val === null || val === '') return;
-      ops.push(call(v, 'lv_obj_set_style_' + p.name, [argOf(p.kind, val), PART_MAIN]));
+      ops.push(call(v, 'lv_obj_set_style_' + p.name, [styleArg(p.name, val), PART_MAIN]));
     });
   }
 
@@ -901,9 +905,16 @@
     doc.screens.forEach(function (s) {
       (function walk(n) {
         if (IMG[n.type] && n.src) used[n.src] = true;
+        /* 任意对象的背景图也引用资源：不收集的话 ui.h 少声明，编译必挂 */
+        if (n.bg_image_src) used[n.bg_image_src] = true;
         (n.children || []).forEach(walk);
       })(s.root);
     });
+    if (doc.styles) {
+      Object.keys(doc.styles).forEach(function (name) {
+        if (doc.styles[name] && doc.styles[name].bg_image_src) used[doc.styles[name].bg_image_src] = true;
+      });
+    }
     return Object.keys(used).sort();
   }
 

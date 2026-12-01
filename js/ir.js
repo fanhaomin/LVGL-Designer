@@ -166,9 +166,16 @@
     doc.screens.forEach(function (s) {
       (function walk(node) {
         if (node.type === 'lv_image' && node.src === name) n += 1;
+        /* 背景图引用：任意对象的 bg_image_src 都算 */
+        if (node.bg_image_src === name) n += 1;
         (node.children || []).forEach(walk);
       })(s.root);
     });
+    if (doc.styles) {
+      Object.keys(doc.styles).forEach(function (k) {
+        if (doc.styles[k] && doc.styles[k].bg_image_src === name) n += 1;
+      });
+    }
     return n;
   }
 

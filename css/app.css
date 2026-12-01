@@ -294,6 +294,13 @@ input[type="search"]::-webkit-search-cancel-button { -webkit-appearance: none; }
 .panel.grow { flex: 1 1 auto; }
 
 /*
+ * 图层面板例外：树的内容随工程变大（几百行也不稀奇），
+ * flex-basis 跟着内容走会把上面的控件库挤到只剩一条缝。
+ * basis 固定住，多余空间照旧 grow，树自己内部滚动。
+ */
+.panel-layers.grow { flex: 1 1 220px; }
+
+/*
  * 三个面板都允许收缩。打开代码抽屉后可用高度只剩三分之一，
  * 固定 min-height 会把最后一个面板顶出视口 —— 内容是直接被裁掉而不是滚动。
  * 下限给得很小 + 面板内部自己滚，任何高度下都完整可见。
@@ -409,18 +416,19 @@ button.mini:hover { background: var(--surface-3); color: var(--ink-2); border: n
 
 .pal-grid {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 5px;
+  /* 竖排后按钮接近正方形，236px 侧栏正好放三列 */
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
 }
 
 .pal-btn {
   display: flex;
+  flex-direction: column;
   align-items: center;
-  justify-content: flex-start;
-  gap: 6px;
-  height: 31px;
+  justify-content: center;
+  gap: 5px;
   min-width: 0;
-  padding: 0 7px;
+  padding: 9px 4px 6px;
   background: var(--surface);
   border: 1px solid var(--border);
   border-radius: 7px;
@@ -431,13 +439,16 @@ button.mini:hover { background: var(--surface-3); color: var(--ink-2); border: n
   display: grid;
   place-items: center;
   flex: none;
-  width: 16px; height: 16px;
+  width: 26px; height: 26px;
   color: var(--ink-3);
 }
-.pal-btn .glyph .ico { width: 15px; height: 15px; }
+.pal-btn .glyph .ico { width: 24px; height: 24px; }
 .pal-btn .pal-name {
-  font-size: 11.5px;
+  max-width: 100%;
+  font-size: 10.5px;
+  line-height: 1.15;
   color: var(--ink-2);
+  text-align: center;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
