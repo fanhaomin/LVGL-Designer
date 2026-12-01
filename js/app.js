@@ -276,8 +276,8 @@
     renderTree();
     renderStyles();
     renderInspector();
-    renderTabs();
     renderCodeBody();
+    renderTabs();
     syncToolbar();
     return true;
   }
@@ -289,8 +289,8 @@
     renderTree();
     renderStyles();
     renderInspector();
+    renderCodeBody();   // 先渲染正文（顺带重建文本清单），页签才能拿到最新 labels
     renderTabs();
-    renderCodeBody();
     syncToolbar();
     deviceMeta.textContent = currentScreen().w + ' × ' + currentScreen().h;
   }
@@ -450,7 +450,12 @@
   /** 只同步画布与代码，不动属性面板（避免输入框失焦） */
   function sync() {
     compileAll();
-    renderCanvas();
+    /*
+     * 输入框每敲一个字都走这里。全量重建所有画板的话，一个颜色条拖下来
+     * 每帧都在重建几十个控件的 DOM —— 卡顿就是从这来的。
+     * 节点编辑只会影响当前页；改共享样式才可能波及其它页（state.styleEdit 有值）。
+     */
+    renderCanvas(state.styleEdit ? null : state.activeScreenId);
     renderCodeBody();
     renderStyles();
   }
@@ -721,11 +726,25 @@
     })(currentScreen().root, 0);
   }
 
+  /*
+   * 选中态只切 class，不重建画布。点一下控件就重建所有画板的 DOM，
+   * 在带大背景图的工程里每次点击都是几百毫秒的卡 —— 而 DOM 结构根本没变。
+   */
+  function syncSelection() {
+    Object.keys(boardEls).forEach(function (sid) {
+      var els = boardEls[sid].elByNodeId;
+      var active = sid === state.activeScreenId;
+      Object.keys(els).forEach(function (nid) {
+        els[nid].classList.toggle('selected', active && nid === state.selectedId);
+      });
+    });
+  }
+
   function select(id) {
     state.styleEdit = null;
     if (state.selectedId === id) { renderTree(); renderStyles(); renderInspector(); return; }
     state.selectedId = id;
-    renderCanvas();
+    syncSelection();
     renderTree();
     renderStyles();
     renderInspector();
@@ -1442,8 +1461,8 @@
         ev.cb = v;
         cb.value = v;
         pushHistory();
-        renderTabs();
         sync();
+        renderTabs();
       });
 
       var rm = el('button', 'mini', '×');
@@ -1452,8 +1471,8 @@
         node.events.splice(i, 1);
         pushHistory();
         renderInspector();
-        renderTabs();
         sync();
+        renderTabs();
       });
 
       row.appendChild(sel);
@@ -1470,8 +1489,8 @@
       });
       pushHistory();
       renderInspector();
-      renderTabs();
       sync();
+      renderTabs();
     });
     box.appendChild(add);
     return box;
@@ -1713,7 +1732,14 @@
       var r = await fetch((base || '') + '/api/fonts', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ doc: state.doc })
+        /*
+         * 字体服务只关心文案里的字符，图片点阵（几十万个数字）传过去毫无用处，
+         * 反倒让每次编辑都序列化并上传一份 5.5MB 的 JSON —— 这是卡顿的一大来源。
+         */
+        body: JSON.stringify({ doc: state.doc }, function (key, value) {
+          if (key === 'px' && Array.isArray(value) && value.length > 64) return '';
+          return value;
+        })
       });
       var j = await r.json();
       if (!j.ok || !j.files) return;
@@ -1728,7 +1754,7 @@
         }
       }
       state.fontRaw = next;
-      if (changed) { renderTabs(); renderCodeBody(); }
+      if (changed) { renderCodeBody(); renderTabs(); }
     } catch (e) {
       /* 没服务/生成失败：代码面板保持不含字体页签，导出按钮会另行告警 */
     } finally {
@@ -2205,7 +2231,8 @@
   }
 
   function renderTabs() {
-    var raw = buildTexts();
+    /* 文本清单由 renderCodeBody 统一重建，这里只拿现成的 labels —— 别再算一遍 */
+    var raw = state.raw || buildTexts();
     var keys = Object.keys(raw);
     if (!state.tabKey || !raw[state.tabKey]) {
       state.tabKey = 'screen:' + currentScreen().id;
@@ -2221,12 +2248,31 @@
     });
   }
 
+  /*
+   * 高亮结果按页签缓存。带大背景图的工程里 ui_assets.c 有 1.7MB，
+   * 上面 5 遍正则跑一遍就是上百毫秒，再塞进 DOM 就是好几秒 ——
+   * 而文本没变的时候（点选控件、拖动结束）反复渲染纯属浪费。
+   * 大文件退化为纯转义：转义是线性扫描，几十毫秒内；关键字上色不值这个代价。
+   */
+  var hlCache = {};
   function renderCodeBody() {
     var raw = buildTexts();
     var entry = raw[state.tabKey] || raw[Object.keys(raw)[0]];
     var ops = state.screenOps[currentScreen().id] || [];
     opsCount.textContent = ops.length + ' 条调用';
-    codeEl.innerHTML = entry.lang === 'c' ? hlC(entry.text) : esc(entry.text);
+    if (!entry) { codeEl.textContent = ''; return; }
+
+    var html;
+    var hit = hlCache[state.tabKey];
+    if (hit && hit.text === entry.text) {
+      html = hit.html;
+    } else if (entry.lang === 'c' && entry.text.length <= 200000) {
+      html = hlC(entry.text);
+    } else {
+      html = esc(entry.text);
+    }
+    hlCache[state.tabKey] = { text: entry.text, html: html };
+    codeEl.innerHTML = html;
   }
 
   function setTab(k) {
@@ -2283,8 +2329,21 @@
     e.preventDefault();
   });
 
+  /*
+   * 拖拽的每一帧只做一件事：把最新位置记下来，交给 requestAnimationFrame 统一绘制。
+   * pointermove 一秒能来一百多次，直接在里面编译 + 重画会掉帧。
+   * 而且只有正在拖的这一页文档变了，编译也只做这一页 —— 其它页是纯浪费。
+   */
   document.addEventListener('pointermove', function (e) {
     if (!drag) return;
+    drag.ev = e;
+    if (!drag.raf) drag.raf = requestAnimationFrame(dragFrame);
+  });
+
+  function dragFrame() {
+    if (!drag || !drag.ev) return;
+    drag.raf = 0;
+    var e = drag.ev;
     /* 指针位移是屏幕像素，除回缩放比才是画布像素，否则放大后拖 1px 会跳 2px */
     var k = state.zoom / 100;
     var dx = Math.round((e.clientX - drag.sx) / k);
@@ -2296,13 +2355,14 @@
     if (!found) return;
     found.node.x = drag.ox + dx;
     found.node.y = drag.oy + dy;
-    compileAll();
+    state.screenOps[drag.sid] = LV.Commands.build(state.doc, drag.sid);
     renderCanvas(drag.sid);
     refreshGeom(found.node);
-  });
+  }
 
   document.addEventListener('pointerup', function () {
     if (!drag) return;
+    if (drag.raf) cancelAnimationFrame(drag.raf);
     var moved = drag.moved;
     drag = null;
     if (moved) {

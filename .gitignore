@@ -40,3 +40,5 @@ _bg_rgb565.bin
 _edgeprof*/
 tools/_*.js
 _assets_panel.png
+_edgeperf/
+_perf.png
