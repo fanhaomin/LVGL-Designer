@@ -2562,6 +2562,42 @@
     renderAll();
   }
 
+  /*
+   * Ctrl+C / X / V 的控件剪贴板。用内存变量而不是系统剪贴板：
+   * 系统剪贴板里塞 JSON 会污染用户复制文本的体验，也没法在 Ctrl+V
+   * 时区分「贴控件」还是「贴文本」。内存剪贴板跨页面、跨工程都有效。
+   */
+  var nodeClipboard = null;
+
+  function copySelected() {
+    if (!state.selectedId) return false;
+    var found = IR.findNode(currentScreen().root, state.selectedId);
+    if (!found || found.node.isScreen) return false;
+    nodeClipboard = JSON.parse(JSON.stringify(found.node));
+    return true;
+  }
+
+  function pasteClipboard() {
+    if (!nodeClipboard) return;
+    /* 选中容器就贴进容器，否则贴到当前页根 —— 与 Figma/PS 的直觉一致 */
+    var sel = state.selectedId && IR.findNode(currentScreen().root, state.selectedId);
+    var parent = (sel && IR.acceptsChildren(sel.node) && !sel.node.isScreen) ? sel.node : currentScreen().root;
+
+    var copy = JSON.parse(JSON.stringify(nodeClipboard));
+    (function reid(n) {
+      n.id = IR.uid();
+      n.name = n.name + '_copy';
+      (n.children || []).forEach(reid);
+    })(copy);
+    copy.x = (Number(copy.x) || 0) + 16;
+    copy.y = (Number(copy.y) || 0) + 16;
+
+    (parent.children = parent.children || []).push(copy);
+    state.selectedId = copy.id;
+    pushHistory();
+    renderAll();
+  }
+
   function undo() {
     var d = state.history.undo();
     if (!d) return;
@@ -3507,6 +3543,9 @@
     }
     if (meta && e.key.toLowerCase() === 'y') { e.preventDefault(); redo(); return; }
     if (meta && e.key.toLowerCase() === 'd') { e.preventDefault(); duplicateSelected(); return; }
+    if (meta && e.key.toLowerCase() === 'c') { e.preventDefault(); if (copySelected()) toast('已复制控件，Ctrl+V 粘贴', 'ok', 1500); return; }
+    if (meta && e.key.toLowerCase() === 'x') { e.preventDefault(); if (copySelected()) deleteSelected(); return; }
+    if (meta && e.key.toLowerCase() === 'v') { e.preventDefault(); pasteClipboard(); return; }
     /* 缩放：Ctrl + / Ctrl - / Ctrl 0。键盘上 "+" 要按 shift，所以键值可能是 = 或 + */
     if (meta && (e.key === '+' || e.key === '=')) { e.preventDefault(); zoomStep(1); return; }
     if (meta && (e.key === '-' || e.key === '_')) { e.preventDefault(); zoomStep(-1); return; }
