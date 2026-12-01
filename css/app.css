@@ -1583,8 +1583,40 @@ button.s-del .ico { width: 12px; height: 12px; stroke-width: 2; }
   color: var(--ink-4);
 }
 
-/* ---- 字体设置弹窗 ---- */
-.font-box { width: min(460px, 100%); }
+/* ---- 加载遮罩：大工程解析期间挡住交互 ---- */
+.loading-mask {
+  position: fixed;
+  inset: 0;
+  z-index: 90;
+  display: grid;
+  place-items: center;
+  background: rgba(15, 19, 26, .38);
+  backdrop-filter: blur(2px);
+}
+.loading-mask[hidden] { display: none; }
+.loading-box {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+  padding: 18px 26px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  box-shadow: 0 12px 32px rgba(10, 14, 22, .25);
+  color: var(--ink-2);
+  font-size: 12.5px;
+}
+.loading-spin {
+  width: 22px; height: 22px;
+  border-radius: 50%;
+  border: 3px solid var(--accent-weak);
+  border-top-color: var(--accent);
+  animation: loading-rotate .8s linear infinite;
+}
+@keyframes loading-rotate { to { transform: rotate(360deg); } }
+
+/* ---- 字体设置弹窗 ---- */.font-box { width: min(460px, 100%); }
 .font-body .field { grid-template-columns: 62px minmax(0, 1fr); }
 .font-body select,
 .font-body input {

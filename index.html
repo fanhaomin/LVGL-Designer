@@ -361,6 +361,18 @@
 </div>
 
 <!--
+  加载遮罩：解析大工程（JSON.parse + migrate）期间 UI 线程腾不出手画动画，
+  遮罩本身是纯 CSS 动画 + 已渲染的一帧，至少让用户知道"在干活"而不是死机。
+  开了本机服务时解析在 Worker 线程做，界面此时依然能响应。
+-->
+<div class="loading-mask" id="loading-mask" hidden>
+  <div class="loading-box">
+    <div class="loading-spin"></div>
+    <span id="loading-text">正在加载…</span>
+  </div>
+</div>
+
+<!--
   编译/运行结果提示。
   编译是异步的（首次要跑 gcc，几秒到几十秒），不能只靠按钮文字变一下，
   用户会分不清"还在编"和"已经编完了"。失败时 gcc 的报错也要能看见原文。

@@ -1724,7 +1724,22 @@
       raw.theme = { label: 'ui_theme.c', text: Cg.genTheme(state.doc, styleNames), lang: 'c' };
     }
     if (assetNames.length) {
-      raw.assets = { label: 'ui_assets.c', text: Cg.genAssets(state.doc, assetNames), lang: 'c' };
+      /*
+       * assets 文本懒生成：230K 像素的整屏背景图光 C 数组就 1.7MB，
+       * 每次渲染都拼一遍是编辑器卡顿的最后一个大头。这里只挂一个 getter，
+       * 真正打开 ui_assets.c 页签或导出时才算 —— genAssets 内部有按内容
+       * 指纹的缓存，算过一次后重复取几乎是零成本。页签只读 label，不触发它。
+       */
+      Object.defineProperty(raw, 'assets', {
+        enumerable: true,
+        get: function () {
+          return {
+            label: 'ui_assets.c',
+            lang: 'c',
+            get text() { return Cg.genAssets(state.doc, assetNames); }
+          };
+        }
+      });
     }
     if (events.length) {
       raw.events = { label: 'ui_events.c', text: Cg.genEvents(state.doc, events), lang: 'c' };
@@ -1736,18 +1751,25 @@
       text: Cmd.toText(state.screenOps[currentScreen().id] || []),
       lang: 'txt'
     };
-    /* doc.json 只是给人看的：大点阵（整屏背景图几十万字节）截断成摘要，
-     * 否则每次渲染都要 pretty-print 一份 5.5MB 的字符串，编辑器会卡死 */
-    raw.json = {
-      label: 'doc.json',
-      text: JSON.stringify(state.doc, function (key, value) {
-        if (key === 'px' && Array.isArray(value) && value.length > 64) {
-          return '…(' + value.length + ' 字节点阵，完整数据见 ui_assets.c 或「导出 C」)';
-        }
-        return value;
-      }, 2),
-      lang: 'txt'
-    };
+    /* doc.json 只是给人看的：大点阵（整屏背景图几十万字节）截断成摘要。
+       和 assets 一样懒生成 —— 遍历一遍文档也不便宜，别在页签渲染时白付 */
+    Object.defineProperty(raw, 'json', {
+      enumerable: true,
+      get: function () {
+        return {
+          label: 'doc.json',
+          lang: 'txt',
+          get text() {
+            return JSON.stringify(state.doc, function (key, value) {
+              if (key === 'px' && Array.isArray(value) && value.length > 64) {
+                return '…(' + value.length + ' 字节点阵，完整数据见 ui_assets.c 或「导出 C」)';
+              }
+              return value;
+            }, 2);
+          }
+        };
+      }
+    });
 
     /* 字体由本机服务生成，异步拿到后挂进同一份清单，代码面板就有了字体页签 */
     Object.keys(state.fontRaw).forEach(function (k) { raw[k] = state.fontRaw[k]; });
@@ -2265,6 +2287,8 @@
     var files = localExportFiles();
     var chars = null;
     var withFonts = false;
+    /* 资源文本是懒生成的：导出时会现拼 1.7MB 的 ui_assets.c，上个遮罩 */
+    showLoading('正在导出 C 源码…');
     var base = await simDiscover();
     if (base !== null) {
       try {
@@ -2290,7 +2314,7 @@
               '或用 node tools/export-c.js <工程.json> <输出文件夹> 生成完整字体。\n'
       }]);
     }
-    if (!files.length) { toast('当前工程没有可导出的 C 文件', 'warn'); return; }
+    if (!files.length) { hideLoading(); toast('当前工程没有可导出的 C 文件', 'warn'); return; }
 
     if (dir) {
       for (var i = 0; i < files.length; i++) {
@@ -2307,6 +2331,7 @@
         ? '已导出 ' + files.length + ' 个文件到「' + dir.name + '」（含 ' + chars + ' 字字体）'
         : '已导出 ' + files.length + ' 个文件到「' + dir.name + '」，但缺少字体 .c',
         withFonts ? 'ok' : 'warn', 5000);
+      hideLoading();
       return;
     }
 
@@ -2323,6 +2348,7 @@
       ? '已下载 lvgl_ui.zip（' + files.length + ' 个文件，含中文字体）'
       : '已下载 lvgl_ui.zip，但缺少字体 .c：请启动 npm start 后重新导出',
       withFonts ? 'ok' : 'warn', 5000);
+    hideLoading();
   }
 
   function renderTabs() {
@@ -2350,12 +2376,13 @@
    * 大文件退化为纯转义：转义是线性扫描，几十毫秒内；关键字上色不值这个代价。
    */
   var hlCache = {};
+  var lastCodeHtml = null;   /* 上次真正写进 DOM 的高亮结果：没变就别重排 2.9MB */
   function renderCodeBody() {
     var raw = buildTexts();
     var entry = raw[state.tabKey] || raw[Object.keys(raw)[0]];
     var ops = state.screenOps[currentScreen().id] || [];
     opsCount.textContent = ops.length + ' 条调用';
-    if (!entry) { codeEl.textContent = ''; return; }
+    if (!entry) { codeEl.textContent = ''; lastCodeHtml = null; return; }
 
     var html;
     var hit = hlCache[state.tabKey];
@@ -2367,7 +2394,14 @@
       html = esc(entry.text);
     }
     hlCache[state.tabKey] = { text: entry.text, html: html };
-    codeEl.innerHTML = html;
+    /*
+     * innerHTML 是这条链路最后也是最大的一笔：2.9MB 的字符串重新解析
+     * 要几百毫秒。文本没变时（切走再切回、点选控件、拖拽结束）跳过它。
+     */
+    if (html !== lastCodeHtml) {
+      codeEl.innerHTML = html;
+      lastCodeHtml = html;
+    }
   }
 
   function setTab(k) {
@@ -2540,14 +2574,77 @@
     setTimeout(function () { URL.revokeObjectURL(a.href); }, 1000);
   }
 
+  /* ---------------------------------------------------------------- 加载/保存 */
+
+  var loadingEl = document.getElementById('loading-mask');
+  function showLoading(msg) {
+    if (!loadingEl) return;
+    var t = document.getElementById('loading-text');
+    if (t) t.textContent = msg || '正在加载…';
+    loadingEl.hidden = false;
+  }
+  function hideLoading() {
+    if (loadingEl) loadingEl.hidden = true;
+  }
+
+  /**
+   * 后台解析工程 JSON：JSON.parse + migrate 都不在主线程做。
+   * 5.5MB 的工程 parse 要几百毫秒，以前全冻在 UI 线程上。
+   *
+   * file:// 直开页面时浏览器禁止 Worker —— new Worker 抛异常或 onerror，
+   * 这时退回主线程解析，行为与旧版一致（少了并行，不出错）。
+   */
+  function parseDocAsync(text) {
+    return new Promise(function (resolve, reject) {
+      var w = null;
+      try { w = new Worker('js/worker.js'); } catch (e) { w = null; }
+      if (!w) {
+        setTimeout(function () {
+          try { resolve(IR.migrate(JSON.parse(text))); }
+          catch (err) { reject(err); }
+        }, 30);
+        return;
+      }
+      var tid = setTimeout(function () {
+        w.terminate();
+        reject(new Error('解析超时（30s）'));
+      }, 30000);
+      w.onmessage = function (e) {
+        var m = e.data || {};
+        if (m.type === 'parsed') {
+          clearTimeout(tid); w.terminate();
+          resolve(m.doc);
+        } else if (m.type === 'failed') {
+          clearTimeout(tid); w.terminate();
+          reject(new Error(m.error || '解析失败'));
+        }
+      };
+      w.onerror = function () {
+        /* worker 起不来：退回主线程，不让加载流程死掉 */
+        clearTimeout(tid); w.terminate();
+        try { resolve(IR.migrate(JSON.parse(text))); }
+        catch (err) { reject(err); }
+      };
+      w.postMessage({ type: 'parse', text: text });
+    });
+  }
+
   function loadJSON(file) {
+    showLoading('正在解析 ' + file.name + ' …');
     var reader = new FileReader();
     reader.onload = function () {
-      try {
-        applyDoc(JSON.parse(reader.result));
-      } catch (err) {
-        alert('读取失败：' + err.message);
-      }
+      parseDocAsync(String(reader.result)).then(function (doc) {
+        applyDoc(doc);
+        hideLoading();
+        toast('已载入 ' + file.name, 'ok');
+      }).catch(function (err) {
+        hideLoading();
+        toast('读取失败：' + err.message, 'bad');
+      });
+    };
+    reader.onerror = function () {
+      hideLoading();
+      toast('读取失败：文件读不出来', 'bad');
     };
     reader.readAsText(file);
   }
