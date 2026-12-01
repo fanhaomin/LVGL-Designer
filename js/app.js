@@ -1826,17 +1826,33 @@
       .map(function (k) { return { name: raw[k].label, text: raw[k].text }; });
   }
 
+  // ------------------------------------------------------------- 图片资源管理
+
+  var pendingAsset = null;   /* 已解码待命名的资源：{ asset, suggested, fileLabel } */
+  var assetsModalEl = null;
+
+  /** 资源名规范化：小写、非法字符转下划线 */
+  function sanitizeAssetName(s) {
+    return String(s || '').toLowerCase().replace(/[^a-z0-9_]+/g, '_')
+      .replace(/^_+|_+$/g, '').slice(0, 40) || 'image';
+  }
+
+  /** 名字去重：与现有资源撞了就自动加序号 */
+  function uniqueAssetName(base) {
+    var name = base, n = 2;
+    while (state.doc.assets && state.doc.assets[name]) name = base + '_' + (n++);
+    return name;
+  }
+
   /**
-   * 导入图片为资源。
-   *
+   * 解码图片文件为点阵资源。
    * 浏览器原生解码 jpg/png/webp/bmp/gif(首帧)：画到 canvas 上拿像素，
    * 全不透明就转 RGB565 小端（2 字节/像素，适合照片底图）；
    * 有任何透明像素就转 ARGB8888（内存序 B,G,R,A，适合图标）。
    * 超过 1024px 的边自动等比缩小——4000px 的相机原图塞进来，
    * 点阵会是几十 MB，编辑器和板子都受不了。
-   * 成功后自动放一个 lv_image 控件到当前页，选中它方便立刻调整。
    */
-  function importImageFile(file) {
+  function decodeImageFile(file, cb) {
     var url = URL.createObjectURL(file);
     var img = new Image();
     img.onload = function () {
@@ -1879,38 +1895,13 @@
           }
         }
 
-        /* 资源名取文件名：非法字符转下划线，重名自动加序号 */
-        var base = (file.name || 'image').replace(/\.[^.]+$/, '')
-          .toLowerCase().replace(/[^a-z0-9_]+/g, '_').replace(/^_+|_+$/g, '') || 'image';
-        if (base === 'img' || /^img_\d+$/.test(base)) base = 'img_' + base;
-        var name = base, n = 2;
-        while (state.doc.assets && state.doc.assets[name]) name = base + '_' + (n++);
-
-        state.doc.assets = state.doc.assets || {};
         var asset = { w: w, h: h, px: px };
         if (hasAlpha) asset.cf = 'ARGB8888';
-        state.doc.assets[name] = asset;
-
-        /* 放一个图片控件，居中、按屏幕裁剪 */
-        var W = LV.WIDGETS['lv_image'];
-        var parent = currentScreen().root;
-        var node = IR.createNode(parent, 'lv_image');
-        var sw = currentScreen().w, sh = currentScreen().h;
-        var nw = Math.min(w, sw), nh = Math.min(h, sh);
-        node.w = nw;
-        node.h = nh;
-        node.src = name;
-        node.x = Math.max(0, Math.round((sw - nw) / 2));
-        node.y = Math.max(0, Math.round((sh - nh) / 2));
-        parent.children.push(node);
-        state.selectedId = node.id;
-        state.styleEdit = null;
-
-        pushHistory();
-        renderAll();
-        toast('已导入「' + file.name + '」→ ' + w + '×' + h +
-          (hasAlpha ? '（ARGB8888 带透明）' : '（RGB565）') +
-          (w !== img.naturalWidth ? '，已从 ' + img.naturalWidth + '×' + img.naturalHeight + ' 缩小' : ''), 'ok', 5000);
+        var label = file.name || 'image';
+        /* 建议名取文件名（去掉扩展名、规范化）；文件名全非法字符时兜底 image */
+        var suggested = sanitizeAssetName(label.replace(/\.[^.]+$/, ''));
+        cb(asset, suggested, label + (w !== img.naturalWidth
+          ? '（已从 ' + img.naturalWidth + '×' + img.naturalHeight + ' 缩小）' : ''));
       } catch (err) {
         toast('图片处理失败：' + (err && err.message || err), 'err', 5000);
       }
@@ -1920,6 +1911,216 @@
       toast('无法解码该图片文件', 'err', 5000);
     };
     img.src = url;
+  }
+
+  /** 画布上插入一个使用指定资源的图片控件（居中、按屏幕裁剪） */
+  function insertAssetNode(name) {
+    var a = state.doc.assets[name];
+    if (!a) return;
+    var parent = currentScreen().root;
+    var sel = IR.findNode(currentScreen().root, state.selectedId);
+    if (sel) {
+      if (IR.acceptsChildren(sel.node)) parent = sel.node;
+      else if (sel.parent) parent = sel.parent;
+    }
+    var node = IR.createNode(parent, 'lv_image');
+    var sw = currentScreen().w, sh = currentScreen().h;
+    node.w = Math.min(a.w, sw);
+    node.h = Math.min(a.h, sh);
+    node.src = name;
+    node.x = Math.max(0, Math.round((sw - node.w) / 2));
+    node.y = Math.max(0, Math.round((sh - node.h) / 2));
+    parent.children.push(node);
+    state.selectedId = node.id;
+    state.styleEdit = null;
+    pushHistory();
+    renderAll();
+  }
+
+  /** 改名：资源表键 + 所有引用它的控件 src 一起改 */
+  function renameAsset(oldName, raw) {
+    if (!state.doc.assets[oldName]) return;   /* 已被别处处理过（如 Enter+blur 连发） */
+    var newName = sanitizeAssetName(raw);
+    if (!newName || newName === oldName) {
+      renderAssetsPanel();
+      return;
+    }
+    if (state.doc.assets[newName]) {
+      toast('已存在同名资源「' + newName + '」', 'warn');
+      renderAssetsPanel();
+      return;
+    }
+    state.doc.assets[newName] = state.doc.assets[oldName];
+    delete state.doc.assets[oldName];
+    state.doc.screens.forEach(function (s) {
+      (function walk(n) {
+        if (n.src === oldName) n.src = newName;
+        (n.children || []).forEach(walk);
+      })(s.root);
+    });
+    pushHistory();
+    renderAll();
+    renderAssetsPanel();
+    toast('已改名「' + oldName + '」→「' + newName + '」，' +
+      IR.assetUsers(state.doc, newName) + ' 处引用已同步', 'ok');
+  }
+
+  /** 删除：被引用时拒绝，提示先处理引用 */
+  function deleteAsset(name) {
+    var users = IR.assetUsers(state.doc, name);
+    if (users > 0) {
+      toast('「' + name + '」被 ' + users + ' 个控件使用，删除会缺资源——先移除控件或改指向', 'warn', 5000);
+      return;
+    }
+    if (!confirm('删除图片资源「' + name + '」？')) return;
+    delete state.doc.assets[name];
+    pushHistory();
+    renderAll();
+    renderAssetsPanel();
+    toast('已删除「' + name + '」', 'ok');
+  }
+
+  /** 资源管理面板：缩略图 + 名字（可点改） + 规格 + 使用处数 + 插入/删除 */
+  function renderAssetsPanel() {
+    var body = document.getElementById('assets-body');
+    if (!body) return;
+    body.innerHTML = '';
+
+    /* 待命名的导入行：缩略图 + 名字输入 + 确认/取消 */
+    if (pendingAsset) {
+      var form = document.createElement('div');
+      form.className = 'asset-import';
+      var thumb = document.createElement('img');
+      thumb.className = 'asset-thumb';
+      thumb.src = LV.Preview.assetToDataUrl(pendingAsset.asset);
+      form.appendChild(thumb);
+      var lab = document.createElement('div');
+      lab.className = 'asset-import-info';
+      lab.innerHTML = '<strong>' + pendingAsset.fileLabel + '</strong><br>' +
+        pendingAsset.asset.w + ' × ' + pendingAsset.asset.h +
+        (pendingAsset.asset.cf === 'ARGB8888' ? ' · ARGB8888 带透明' : ' · RGB565');
+      form.appendChild(lab);
+      var nameInput = document.createElement('input');
+      nameInput.type = 'text';
+      nameInput.className = 'asset-name-input';
+      nameInput.value = uniqueAssetName(pendingAsset.suggested);
+      nameInput.id = 'asset-new-name';
+      nameInput.placeholder = '资源名（字母/数字/下划线）';
+      form.appendChild(nameInput);
+      var ok = document.createElement('button');
+      ok.className = 'mini';
+      ok.textContent = '确认添加';
+      ok.addEventListener('click', function () {
+        var name = sanitizeAssetName(nameInput.value);
+        if (!nameInput.value.trim()) name = pendingAsset.suggested;
+        if (state.doc.assets[name]) name = uniqueAssetName(name);
+        state.doc.assets = state.doc.assets || {};
+        state.doc.assets[name] = pendingAsset.asset;
+        var from = pendingAsset.fileLabel;
+        pendingAsset = null;
+        pushHistory();
+        renderAll();
+        renderAssetsPanel();
+        toast('已添加资源「' + name + '」（来自 ' + from + '），可在画布插入或从图片控件的资源下拉选用', 'ok', 5000);
+      });
+      form.appendChild(ok);
+      var cancel = document.createElement('button');
+      cancel.className = 'mini';
+      cancel.textContent = '取消';
+      cancel.addEventListener('click', function () {
+        pendingAsset = null;
+        renderAssetsPanel();
+      });
+      form.appendChild(cancel);
+      body.appendChild(form);
+      nameInput.focus();
+      nameInput.select();
+    }
+
+    var names = Object.keys(state.doc.assets || {}).sort();
+    document.getElementById('assets-meta').textContent = names.length + ' 个资源';
+
+    if (!names.length && !pendingAsset) {
+      var empty = document.createElement('div');
+      empty.className = 'asset-empty';
+      empty.textContent = '还没有图片资源。点上方「导入图片」，选一张图、起个名字，然后就能插入画布或在图片控件的资源下拉里选用。';
+      body.appendChild(empty);
+      return;
+    }
+
+    var list = document.createElement('div');
+    list.className = 'asset-list';
+    names.forEach(function (name) {
+      var a = state.doc.assets[name];
+      var users = IR.assetUsers(state.doc, name);
+      var card = document.createElement('div');
+      card.className = 'asset-card';
+
+      var th = document.createElement('img');
+      th.className = 'asset-thumb';
+      th.src = LV.Preview.assetToDataUrl(a);
+      card.appendChild(th);
+
+      var mid = document.createElement('div');
+      mid.className = 'asset-card-mid';
+      var nameEl = document.createElement('span');
+      nameEl.className = 'asset-name';
+      nameEl.textContent = name;
+      nameEl.title = '点击改名';
+      nameEl.addEventListener('click', function () {
+        var input = document.createElement('input');
+        input.type = 'text';
+        input.className = 'asset-name-input';
+        input.value = name;
+        input.addEventListener('keydown', function (e) {
+          if (e.key === 'Enter') renameAsset(name, input.value);   /* 回车直接提交，不依赖失焦 */
+          if (e.key === 'Escape') { input.value = name; renderAssetsPanel(); }
+        });
+        input.addEventListener('blur', function () { renameAsset(name, input.value); });
+        mid.replaceChild(input, nameEl);
+        input.focus();
+        input.select();
+      });
+      mid.appendChild(nameEl);
+      var meta = document.createElement('span');
+      meta.className = 'asset-meta';
+      meta.textContent = a.w + ' × ' + a.h + ' · ' +
+        (a.cf === 'ARGB8888' ? 'ARGB8888 带透明' : 'RGB565') +
+        ' · ' + (users ? '使用 ' + users + ' 处' : '未使用');
+      mid.appendChild(meta);
+      card.appendChild(mid);
+
+      var ins = document.createElement('button');
+      ins.className = 'mini';
+      ins.textContent = '插入画布';
+      ins.addEventListener('click', function () {
+        insertAssetNode(name);
+        closeAssetsModal();
+      });
+      card.appendChild(ins);
+
+      var del = document.createElement('button');
+      del.className = 'mini';
+      del.textContent = '删除';
+      del.addEventListener('click', function () { deleteAsset(name); });
+      card.appendChild(del);
+
+      list.appendChild(card);
+    });
+    body.appendChild(list);
+  }
+
+  function openAssetsModal() {
+    assetsModalEl = document.getElementById('assets-modal');
+    assetsModalEl.hidden = false;
+    renderAssetsPanel();
+  }
+
+  function closeAssetsModal() {
+    if (assetsModalEl) {
+      assetsModalEl.hidden = true;
+      pendingAsset = null;
+    }
   }
 
   /**
@@ -2862,6 +3063,11 @@
   simModal.addEventListener('click', function (e) { if (e.target === simModal) simClose(); });
   document.addEventListener('keydown', function (e) {
     if (e.key === 'Escape' && !simModal.hidden) simClose();
+    if (e.key === 'Escape' && assetsModalEl && !assetsModalEl.hidden) closeAssetsModal();
+  });
+  /* 点弹窗遮罩空白处也能关掉资源面板 */
+  document.addEventListener('click', function (e) {
+    if (assetsModalEl && !assetsModalEl.hidden && e.target === assetsModalEl) closeAssetsModal();
   });
   document.getElementById('btn-load').addEventListener('click', function () {
     document.getElementById('file-load').click();
@@ -2871,13 +3077,20 @@
     e.target.value = '';
   });
 
-  /* 导入图片：按钮触发文件选择，选完走 importImageFile */
-  document.getElementById('btn-import-img').addEventListener('click', function () {
+  /* 图片资源管理：顶栏入口打开面板，面板内「导入图片」选文件 */
+  document.getElementById('btn-assets').addEventListener('click', openAssetsModal);
+  document.getElementById('btn-assets-close').addEventListener('click', closeAssetsModal);
+  document.getElementById('btn-asset-import').addEventListener('click', function () {
     document.getElementById('file-image').click();
   });
   document.getElementById('file-image').addEventListener('change', function (e) {
-    if (e.target.files[0]) importImageFile(e.target.files[0]);
+    var f = e.target.files[0];
     e.target.value = '';
+    if (!f) return;
+    decodeImageFile(f, function (asset, suggested, label) {
+      pendingAsset = { asset: asset, suggested: suggested, fileLabel: label };
+      openAssetsModal();
+    });
   });
 
   /* 方向按"行在列表里的位置"来：上 = 往上走一行，与拖拽一致 */

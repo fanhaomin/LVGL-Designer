@@ -148,8 +148,8 @@
       <button class="tbtn" id="btn-export-c" title="把生成的全部 C/H 文件写入一个文件夹（不支持选文件夹的浏览器会下载 ZIP）">
         <svg class="ico"><use href="#i-code"/></svg><span>导出 C</span>
       </button>
-      <button class="tbtn" id="btn-import-img" title="导入图片（jpg/png 等）作为资源：自动转成 RGB565 / ARGB8888 点阵，可在图片控件的资源下拉里选用">
-        <svg class="ico"><use href="#i-image"/></svg><span>导入图片</span>
+      <button class="tbtn" id="btn-assets" title="图片资源管理：导入（起名）、改名、删除、插入画布。生成的资源会进 ui_assets.c">
+        <svg class="ico"><use href="#i-image"/></svg><span>图片资源</span>
       </button>
       <button class="tbtn" id="btn-load" title="导入工程 JSON">
         <svg class="ico"><use href="#i-open"/></svg><span>读取</span>
@@ -295,6 +295,26 @@
       </p>
       <p class="sim-err" id="sim-err" hidden></p>
     </div>
+  </div>
+</div>
+
+<!--
+  图片资源管理。导入流程是「选文件 → 起名字 → 进资源表」，
+  之后在画布插入图片控件、或在属性面板的「图片资源」下拉里选用。
+  删除有引用保护：被控件用着的资源不让删。
+-->
+<div class="sim-modal" id="assets-modal" hidden>
+  <div class="sim-box assets-box" role="dialog" aria-label="图片资源管理">
+    <header class="sim-head">
+      <svg class="ico"><use href="#i-image"/></svg>
+      <strong>图片资源</strong>
+      <span class="sim-meta" id="assets-meta"></span>
+      <button class="mini" id="btn-asset-import" title="选择 jpg / png / webp / bmp / gif（首帧）">导入图片</button>
+      <button class="mini sim-x" id="btn-assets-close" title="关闭（Esc）" aria-label="关闭">
+        <svg class="ico"><use href="#i-x"/></svg>
+      </button>
+    </header>
+    <div class="assets-body" id="assets-body"></div>
   </div>
 </div>
 

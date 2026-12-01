@@ -343,43 +343,51 @@
    * 键是数组引用，数组被替换（重新导入图片）时自然失效重算 */
   var assetUrlCache = new Map();
 
-  function paintAsset(el, asset) {
+  /**
+   * 把资源的字节数组转成浏览器能显示的 dataURL。
+   * RGB565 是不透明底图；ARGB8888 是图标（B,G,R,A，见 LVGL 的 lv_color32_t）。
+   * 画布渲染和资源管理面板的缩略图都走这一条路。
+   */
+  function assetToDataUrl(asset) {
     var w = Math.max(1, Math.round(asset.w || 1));
     var h = Math.max(1, Math.round(asset.h || 1));
     var px = asset.px;
-    var url = assetUrlCache.get(px);
-    if (!url) {
-      var c = document.createElement('canvas');
-      c.width = w;
-      c.height = h;
-      var ctx = c.getContext('2d');
-      var img = ctx.createImageData(w, h);
-      var d = img.data;
-      var i, o, v;
-      if (asset.cf === 'ARGB8888') {
-        for (i = 0; i < w * h; i++) {
-          o = i * 4;
-          d[o] = px[o + 2];       /* R */
-          d[o + 1] = px[o + 1];   /* G */
-          d[o + 2] = px[o];       /* B */
-          d[o + 3] = px[o + 3];   /* A */
-        }
-      } else {
-        for (i = 0; i < w * h; i++) {
-          v = (px[i * 2 + 1] << 8) | px[i * 2];
-          d[i * 4] = ((v >> 11) & 31) * 255 / 31;
-          d[i * 4 + 1] = ((v >> 5) & 63) * 255 / 63;
-          d[i * 4 + 2] = (v & 31) * 255 / 31;
-          d[i * 4 + 3] = 255;
-        }
+    var cached = assetUrlCache.get(px);
+    if (cached) return cached;
+    var c = document.createElement('canvas');
+    c.width = w;
+    c.height = h;
+    var ctx = c.getContext('2d');
+    var img = ctx.createImageData(w, h);
+    var d = img.data;
+    var i, o, v;
+    if (asset.cf === 'ARGB8888') {
+      for (i = 0; i < w * h; i++) {
+        o = i * 4;
+        d[o] = px[o + 2];       /* R */
+        d[o + 1] = px[o + 1];   /* G */
+        d[o + 2] = px[o];       /* B */
+        d[o + 3] = px[o + 3];   /* A */
       }
-      ctx.putImageData(img, 0, 0);
-      url = 'url(' + c.toDataURL() + ')';
-      if (assetUrlCache.size > 8) assetUrlCache.clear();
-      assetUrlCache.set(px, url);
+    } else {
+      for (i = 0; i < w * h; i++) {
+        v = (px[i * 2 + 1] << 8) | px[i * 2];
+        d[i * 4] = ((v >> 11) & 31) * 255 / 31;
+        d[i * 4 + 1] = ((v >> 5) & 63) * 255 / 63;
+        d[i * 4 + 2] = (v & 31) * 255 / 31;
+        d[i * 4 + 3] = 255;
+      }
     }
+    ctx.putImageData(img, 0, 0);
+    var url = c.toDataURL();
+    if (assetUrlCache.size > 8) assetUrlCache.clear();
+    assetUrlCache.set(px, url);
+    return url;
+  }
+
+  function paintAsset(el, asset) {
     el.textContent = '';
-    el.style.backgroundImage = url;
+    el.style.backgroundImage = 'url(' + assetToDataUrl(asset) + ')';
     el.style.backgroundSize = '100% 100%';
     el.style.backgroundPosition = 'center';
     el.style.backgroundRepeat = 'no-repeat';
@@ -1255,5 +1263,5 @@
     return { map: map, elByNodeId: elByNodeId };
   }
 
-  global.LV.Preview = { render: render };
+  global.LV.Preview = { render: render, assetToDataUrl: assetToDataUrl };
 })(window);
