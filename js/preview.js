@@ -260,13 +260,21 @@
   }
 
   function applyBorder(el) {
-    var w = el._bw || 0;
-    if (!w) {
-      /* 同 applyBg：清掉 inline，让 CSS 的 LVGL 默认（card 是 2px #E0E0E0）生效 */
+    if (el._bw == null) {
+      /* 完全没设过 border_width → 用 CSS 里的 LVGL 默认主题（2px #E0E0E0） */
       el.style.border = '';
       return;
     }
-    el.style.border = w + 'px solid ' + (el._bcol || '#000000');
+    if (!el._bw) {
+      /*
+       * 显式写了 border_width: 0 —— C 侧是 lv_obj_set_style_border_width(0)，
+       * 真机就是没有边框。之前这里也走"清掉 inline 让 CSS 默认生效"，
+       * 结果色块平白多一圈 2px 白描边，画布和真机对不上。
+       */
+      el.style.border = 'none';
+      return;
+    }
+    el.style.border = el._bw + 'px solid ' + (el._bcol || '#000000');
   }
 
   function pct(el) {
@@ -552,6 +560,41 @@
 
   // ---------------------------------------------------------------- 调用语义
 
+  /**
+   * 数字框显示串 —— 必须和真 LVGL 的 lv_spinbox 一致。
+   *
+   * 真机会按 digit_count 补前导零（value=200 / digit_count=4 显示 "0200"），
+   * 画布之前只写 String(value) 得到 "200"，同一份工程两边数字不一样。
+   * dec_point > 0 时内部值是按 10^dec 缩放的整数，整数部分补到
+   * digit_count - dec_point 位，小数部分固定 dec_point 位。
+   *
+   * 生成顺序是 set_value 在 set_digit_format 之前，所以两处都要重刷。
+   */
+  function spinText(el) {
+    var v = Number(el._val == null ? 0 : el._val);
+    var digits = Number(el._digits) || 0;
+    var dec = Number(el._dec) || 0;
+    var neg = v < 0;
+    var av = Math.abs(v);
+    var s;
+    if (dec > 0) {
+      var scale = Math.pow(10, dec);
+      s = String(Math.floor(av / scale)) + '.' +
+        ('000000' + String(Math.round(av % scale))).slice(-dec);
+    } else {
+      s = String(Math.round(av));
+    }
+    var intLen = dec > 0 ? s.indexOf('.') : s.length;
+    var want = dec > 0 ? Math.max(1, digits - dec) : digits;
+    if (want > intLen) s = new Array(want - intLen + 1).join('0') + s;
+    return (neg ? '-' : '') + s;
+  }
+
+  function paintSpinbox(el) {
+    var t = el.querySelector('.ta-text');
+    if (t) t.textContent = spinText(el);
+  }
+
   var H = {
 
     'lv_obj_set_pos': function (el, a) {
@@ -759,10 +802,13 @@
     },
     'lv_spinbox_set_value': function (el, a) {
       el._val = a[0].v;
-      var t = el.querySelector('.ta-text');
-      if (t) t.textContent = String(a[0].v);
+      paintSpinbox(el);
     },
-    'lv_spinbox_set_digit_format': function (el, a) { el._digits = a[0].v; },
+    'lv_spinbox_set_digit_format': function (el, a) {
+      el._digits = a[0].v;
+      el._dec = a[1] && a[1].v;
+      paintSpinbox(el);
+    },
     'lv_spinbox_set_step': function () { },
     'lv_spinbox_set_rollover': function () { },
 

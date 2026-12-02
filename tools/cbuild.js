@@ -22,7 +22,12 @@ const LV = global.LV;
 const Cmd = LV.Commands;
 
 const OUT = path.join(__dirname, '..', '_build');
-fs.rmSync(OUT, { recursive: true, force: true });
+/*
+ * 不清空目录，直接覆盖固定文件名（同 sim/pipeline.js）。
+ * 一是递归删除在部分受限环境里会被安全策略拦下，二是没必要：
+ * 本脚本只编译下面 files 里列出的 .c，_build 里其它东西（比如
+ * pipeline 出的 BMP）既不会被误删，也不会被 gcc 捡进去。
+ */
 fs.mkdirSync(OUT, { recursive: true });
 
 // ---- 构造一份尽量"全控件覆盖"的文档：每一页塞满所有控件类型

@@ -57,6 +57,7 @@ typedef enum {
 #define LV_PART_MAIN      0x000000
 #define LV_PART_INDICATOR 0x010000
 #define LV_PART_KNOB      0x030000
+#define LV_PART_CURSOR    0x060000
 
 #define LV_RADIUS_CIRCLE 0x7FFF
 
@@ -74,6 +75,7 @@ void lv_obj_delete(lv_obj_t * obj);
 void lv_obj_add_state(lv_obj_t * obj, lv_state_t state);
 void lv_obj_remove_state(lv_obj_t * obj, lv_state_t state);
 void lv_obj_add_style(lv_obj_t * obj, lv_style_t * style, lv_style_selector_t selector);
+void lv_obj_remove_style(lv_obj_t * obj, const lv_style_t * style, lv_style_selector_t selector);
 void lv_obj_add_event_cb(lv_obj_t * obj, lv_event_cb_t event_cb, lv_event_code_t filter, void * user_data);
 void lv_style_init(lv_style_t * style);
 void lv_screen_load(lv_obj_t * scr);

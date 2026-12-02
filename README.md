@@ -96,7 +96,9 @@ lv_obj_set_size(ui_card_1, 208, 128)
 | `tools/shot-ui.js` | 整界面截图（可指定分辨率、可带代码抽屉），改版前后对比用 |
 | `tools/shot-drag.js` | 拖拽进行到一半的落点提示截图（插入线 / 放进去） |
 | `demos/smart-home.js` | **示例工程**：960×600 智能家居面板，点顶栏「示例」载入 |
+| `demos/bending-machine.js` | **示例工程**：800×480 折弯机工控界面（计数 / 双电机 / 参数设置 / 运行控制） |
 | `tools/make-dashboard.js` | 示例工程的生成器（布局用栅格常量写，不堆魔法数字） |
+| `tools/make-bending-machine.js` | 折弯机示例的生成器，含事件钩子与大号读数配置 |
 | `sim/pipeline.js` | **文档 → 真 LVGL 像素**：生成 C → 造字体 → gcc → 跑出 BMP |
 | `sim/server.js` | 本机服务：静态托管 + `POST /api/sim`（编辑器的「真机」按钮走这里） |
 | `sim/font.js` | 按文档实际用到的字符调 `lv_font_conv` 生成 `ui_font_cjkNN` |
@@ -436,7 +438,8 @@ LVGL 9.5 有 `blur_radius` + `blur_backdrop`，能做真背景模糊。示例工
 
 ### 简单毛玻璃示例（图标用开源图标库，不自己画）
 
-顶栏「示例」点一下切到 `glass-simple`（480×320）：一张玻璃卡、四个设备按钮、底部状态条，
+顶栏「示例」按顺序轮换：`glass-panel` → `bending-machine` → `glass-simple` → `smart-home`。
+从 `glass-panel` 点两下切到 `glass-simple`（480×320）：一张玻璃卡、四个设备按钮、底部状态条，
 共 31 个对象。它演示的是毛玻璃的**最小配方**，不像另外两个示例那样堆满控件。
 
 7 个图标全部来自 [Lucide](https://lucide.dev) 的 `lucide-static@1.55.0`（**ISC 许可**，
@@ -455,6 +458,63 @@ LVGL 9.5 有 `blur_radius` + `blur_backdrop`，能做真背景模糊。示例工
 ```bash
 node tools/make-glass-simple.js
 ```
+
+### 折弯机工控界面示例（800×480）
+
+从 `glass-panel` 点一下「示例」切到 `bending-machine`。这不是消费类面板，是一张
+按工控 HMI 的读数千数、分区和配色来排的界面：深色底 + 明确分区 + 大号数字 +
+状态灯 + 大按钮，共 76 个对象。
+
+| 区域 | 内容 |
+|---|---|
+| 顶栏 | 设备名、AUTO 运行指示（LED + 状态胶囊） |
+| 折弯计数（左，470×156） | **当前折弯次数 `00128`** / **剩余次数 `00072`**，两组 `cjk40` 大数；底部完成进度条 |
+| 双电机状态（左下，两张卡） | **四指电机 M1**：4 手指同步驱动，4 个 F1~F4 到位指示块；**拇指电机 M2**：大拇指独立驱动。各带使能 LED、位置读数、位置条 |
+| 参数设置（右，284×216） | 目标折弯次数：`-` / `lv_spinbox`（`0200`，步进 10）/ `+`；运行速度：`lv_slider`（60%），带上下限标注 |
+| 运行控制（右下） | 启动 / 暂停 / 复位 / 急停 四个大按钮，急停用红色 |
+| 底栏 | 急停回路、伺服、电机温度、折弯模式、时间 |
+
+两点和设计器能力直接相关：
+
+**大号读数靠 `doc.settings.fontSizes`。** `cjk28` / `cjk40` 只有登记在工程设置里，
+`sim/font.js` 才会生成 `ui_font_cjk28.c` / `ui_font_cjk40.c`，`ui.h` 也才会声明；
+漏了这一步画布一切正常（浏览器用系统字体），真机链接时直接报符号未定义。
+
+**参数要"能设"，事件钩子已经绑好。** 6 个按钮、`lv_spinbox`、`lv_slider` 共绑了
+8 个事件，导出的 `ui_events.c` 会生成 `on_start_clicked` / `on_target_inc` /
+`on_speed_changed` 等回调骨架。工程只负责界面，电机脉冲和计数逻辑在回调里实现，
+例如（把 `ui.h` 里声明的对象名直接用起来）：
+
+```c
+static int32_t target = 200, current = 0, speed = 60;
+
+void on_target_inc(lv_event_t * e) {
+    (void)e;
+    target += 10;
+    if (target > 9999) target = 9999;
+    lv_spinbox_set_value(ui_target_box, target);   /* ui.h 里的全局句柄 */
+}
+
+void on_speed_changed(lv_event_t * e) {
+    speed = lv_slider_get_value(lv_event_get_target_obj(e));
+    /* 换算成 M1 / M2 的脉冲频率 */
+}
+
+void on_estop_clicked(lv_event_t * e) {
+    (void)e;
+    /* 立刻切断 M1 / M2 两路步进使能，再刷新状态灯 */
+}
+```
+
+重新生成工程：
+
+```bash
+node tools/make-bending-machine.js
+```
+
+生成器里的栅格常量（`LX/LW/RX/RW`、卡片宽高、行距）改一处，整片跟着动，
+不用手改几十个坐标。所有节点平铺在 `root` 下用绝对坐标，卡片只是"画在后面的矩形"——
+这样画布和生成的 C 消费同一套坐标，不会被 LVGL 的 padding 顶偏。
 
 ## 八、若要把画布本身也换成真 LVGL
 

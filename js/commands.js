@@ -395,6 +395,14 @@
         }
         if (node.step) ops.push(call(v, 'lv_spinbox_set_step', [I(node.step)]));
         ops.push(call(v, 'lv_spinbox_set_rollover', [BOOL(node.rollover)]));
+        /*
+         * 默认主题给 spinbox 的 LV_PART_CURSOR 无条件挂了不透明的 primary
+         * 背景（lv_theme_default.c 里 bg_color_primary），真机上就是一块
+         * 蓝色方块压在数字中间；DOM 画布则从来不画文本光标。
+         * 移掉 CURSOR 部件的全部样式，两边才都是「纯数字、无光标」。
+         * 和 lv_arc 的 knob_hide 用同一个 API，画布会忽略这条 op。
+         */
+        ops.push(call(v, 'lv_obj_remove_style', [EN('NULL'), EN('LV_PART_CURSOR')]));
         break;
 
       /* ---------------- 选项类 ---------------- */

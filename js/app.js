@@ -3225,11 +3225,12 @@
   }
 
   /**
-   * 「示例」在三个内置工程之间轮换。启动时已经自动展示 glass-panel，
-   * 点一下到 glass-simple（简单毛玻璃 + 开源图标），再点到 smart-home。
+   * 「示例」在四个内置工程之间轮换。启动时自动展示 glass-panel，
+   * 点一下到 bending-machine（800×480 折弯机工控界面），
+   * 再点是 glass-simple（简单毛玻璃 + 开源图标），最后 smart-home。
    * 不用弹菜单也能都看得到。
    */
-  var DEMO_KEYS = ['glass-panel', 'glass-simple', 'smart-home'];
+  var DEMO_KEYS = ['glass-panel', 'bending-machine', 'glass-simple', 'smart-home'];
 
   function loadDemo() {
     var demos = global.LV_DEMOS || {};
