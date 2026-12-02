@@ -329,7 +329,8 @@ input[type="search"]::-webkit-search-cancel-button { -webkit-appearance: none; }
  * 右侧三块面板：图片资源、字体固定高度、属性吃掉剩余空间。
  * 和左侧一样允许收缩 —— 属性面板字段多，给它 grow；资源列表自己内部滚。
  */
-.panel-assets { flex: 0 0 168px; min-height: 0; }
+/* 192px = 标题 34 + 内容区约 158，刚好装下 135px 的导入卡片 + 上下 padding */
+.panel-assets { flex: 0 0 192px; min-height: 0; }
 .panel-fonts  { flex: 0 0 218px; min-height: 0; }
 .right > .panel.grow { min-height: 0; }
 
@@ -1674,18 +1675,26 @@ button.s-del .ico { width: 12px; height: 12px; stroke-width: 2; }
   line-height: 1.7;
   color: var(--ink-4);
 }
-/* 待命名的导入行 */
+/*
+ * 导入图片后的命名行：右侧栏只有约 300px，缩略图 40 + 输入框 170 + 两个按钮
+ * 一行放不下（加起来快 400px），之前会挤成一团、按钮文字被截断。
+ * 改成三行：缩略图+文件信息 / 资源名输入框占满 / 两个按钮各占一半。
+ */
 .asset-import {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 10px;
-  padding: 8px 10px;
+  gap: 8px;
+  padding: 8px;
   border: 1px solid var(--accent);
   border-radius: var(--r-md);
   background: var(--surface-2);
 }
+.asset-import .asset-thumb { width: 40px; height: 40px; }
+.asset-import .asset-name-input { flex: 1 1 100%; width: auto; }
+.asset-import > .mini { flex: 1 1 calc(50% - 4px); text-align: center; }
 .asset-import-info {
-  flex: 1;
+  flex: 1 1 calc(100% - 52px);
   min-width: 0;
   font-size: 11.5px;
   line-height: 1.5;
@@ -1694,7 +1703,10 @@ button.s-del .ico { width: 12px; height: 12px; stroke-width: 2; }
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.asset-import-info strong { color: var(--ink-2); font-size: 12px; }
+.asset-import-info strong {
+  color: var(--ink-2); font-size: 12px;
+  display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
 .asset-name-input {
   width: 170px;
   height: 26px;
