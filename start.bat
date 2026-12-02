@@ -18,7 +18,7 @@ if errorlevel 1 (
 )
 
 if not exist "node_modules" (
-  echo [1/3] Installing dependencies (first run only)...
+  echo [1/3] Installing dependencies - first run only ...
   call npm install --no-audit --no-fund
   if errorlevel 1 (
     echo [ERROR] npm install failed. Check your network and retry.
