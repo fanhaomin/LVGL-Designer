@@ -247,6 +247,50 @@
   </main>
 
   <aside class="right">
+    <!-- 图片资源：常驻面板，像样式库一样随时能看到已创建的资源 -->
+    <section class="panel panel-assets" id="panel-assets">
+      <h2 class="panel-title">
+        <svg class="ico"><use href="#i-image"/></svg>
+        <span>图片资源</span>
+        <span class="hint" id="assets-meta"></span>
+        <span class="title-actions">
+          <button class="mini" id="btn-asset-import" title="选择 jpg / png / webp / bmp / gif（首帧）">
+            <svg class="ico"><use href="#i-plus"/></svg>
+          </button>
+        </span>
+      </h2>
+      <div class="assets-body" id="assets-body"></div>
+    </section>
+
+    <!-- 中文字体：常驻面板，列出已配置的字号档位（每个字号 = 一个 ui_font_cjkNN.c） -->
+    <section class="panel panel-fonts" id="panel-fonts">
+      <h2 class="panel-title">
+        <svg class="ico"><use href="#i-spark"/></svg>
+        <span>字体</span>
+        <span class="hint" id="font-meta"></span>
+        <span class="title-actions">
+          <button class="mini" id="btn-font-save" title="保存字体设置并重新生成字库">保存</button>
+        </span>
+      </h2>
+      <div class="assets-body font-body">
+        <div class="field">
+          <label>字体源</label>
+          <select id="font-family">
+            <option value="simhei">黑体 SimHei（默认，最像 UI 字）</option>
+            <option value="msyh">微软雅黑（本机需有 msyh.ttf，否则回退黑体）</option>
+            <option value="simkai">楷体 KaiTi</option>
+            <option value="simfang">仿宋 FangSong</option>
+            <option value="dengxian">等线 DengXian</option>
+          </select>
+        </div>
+        <div class="field">
+          <label>字号</label>
+          <input type="text" id="font-sizes-input" placeholder="14, 16, 20">
+        </div>
+        <div class="font-list" id="font-list"></div>
+      </div>
+    </section>
+
     <section class="panel grow">
       <h2 class="panel-title">
         <svg class="ico"><use href="#i-sliders"/></svg>
@@ -314,60 +358,6 @@
   之后在画布插入图片控件、或在属性面板的「图片资源」下拉里选用。
   删除有引用保护：被控件用着的资源不让删。
 -->
-<div class="sim-modal" id="assets-modal" hidden>
-  <div class="sim-box assets-box" role="dialog" aria-label="图片资源管理">
-    <header class="sim-head">
-      <svg class="ico"><use href="#i-image"/></svg>
-      <strong>图片资源</strong>
-      <span class="sim-meta" id="assets-meta"></span>
-      <button class="mini" id="btn-asset-import" title="选择 jpg / png / webp / bmp / gif（首帧）">导入图片</button>
-      <button class="mini sim-x" id="btn-assets-close" title="关闭（Esc）" aria-label="关闭">
-        <svg class="ico"><use href="#i-x"/></svg>
-      </button>
-    </header>
-    <div class="assets-body" id="assets-body"></div>
-  </div>
-</div>
-
-<!--
-  中文字体设置。字体源与字号存在 doc.settings 里，服务端按它生成
-  ui_font_cjk<字号>.c（只含工程里实际用到的字）。改完保存即重新生成。
--->
-<div class="sim-modal" id="font-modal" hidden>
-  <div class="sim-box assets-box font-box" role="dialog" aria-label="中文字体设置">
-    <header class="sim-head">
-      <svg class="ico"><use href="#i-spark"/></svg>
-      <strong>中文字体</strong>
-      <span class="sim-meta" id="font-meta"></span>
-      <button class="mini sim-x" id="btn-font-close" title="关闭（Esc）" aria-label="关闭">
-        <svg class="ico"><use href="#i-x"/></svg>
-      </button>
-    </header>
-    <div class="assets-body font-body">
-      <div class="field">
-        <label>字体源</label>
-        <select id="font-family">
-          <option value="simhei">黑体 SimHei（默认，最像 UI 字）</option>
-          <option value="msyh">微软雅黑（本机需有 msyh.ttf，否则回退黑体）</option>
-          <option value="simkai">楷体 KaiTi</option>
-          <option value="simfang">仿宋 FangSong</option>
-          <option value="dengxian">等线 DengXian</option>
-        </select>
-      </div>
-      <div class="field">
-        <label>字号</label>
-        <input type="text" id="font-sizes-input" placeholder="14, 16, 20">
-      </div>
-      <p class="font-note">
-        字号用逗号分隔（8–96，最多 8 个），每个字号生成一个 ui_font_cjk&lt;字号&gt;.c；
-        控件的 text_font 下拉会跟着这里变。字库只包含工程里实际用到的字 +
-        ASCII，不是整个中文字库。字体源在本机找不到（或只有 .ttc 格式）时自动回退黑体。
-      </p>
-      <button class="wide-btn" id="btn-font-save">保存并重新生成字库</button>
-    </div>
-  </div>
-</div>
-
 <!--
   加载遮罩：解析大工程（JSON.parse + migrate）期间 UI 线程腾不出手画动画，
   遮罩本身是纯 CSS 动画 + 已渲染的一帧，至少让用户知道"在干活"而不是死机。

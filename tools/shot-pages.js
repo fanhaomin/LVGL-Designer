@@ -28,7 +28,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   const proc = spawn(EDGE, ['--headless=new', '--disable-gpu', '--hide-scrollbars',
     '--disable-extensions', '--window-size=' + W + ',' + H,
     '--remote-debugging-port=' + PORT,
-    '--user-data-dir=' + path.join(os.tmpdir(), 'lvgl-shot-pages'), 'about:blank'],
+    '--user-data-dir=' + path.join(os.tmpdir(), 'lvgl-shot-pages-' + Date.now()), 'about:blank'],
   { stdio: 'ignore' });
 
   try {

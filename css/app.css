@@ -325,6 +325,21 @@ input[type="search"]::-webkit-search-cancel-button { -webkit-appearance: none; }
 .panel-layers { flex: 1 1 220px; min-height: 88px; }
 .panel-styles { flex: 1 1 132px; min-height: 98px; max-height: 200px; }
 
+/*
+ * 右侧三块面板：图片资源、字体固定高度、属性吃掉剩余空间。
+ * 和左侧一样允许收缩 —— 属性面板字段多，给它 grow；资源列表自己内部滚。
+ */
+.panel-assets { flex: 0 0 168px; min-height: 0; }
+.panel-fonts  { flex: 0 0 218px; min-height: 0; }
+.right > .panel.grow { min-height: 0; }
+
+/* 顶栏按钮点过来时闪一下边框，告诉用户"资源在这个面板里" */
+.panel.flash { animation: panel-flash 1.2s ease; }
+@keyframes panel-flash {
+  0%, 100% { box-shadow: none; }
+  25%, 75% { box-shadow: inset 0 0 0 2px var(--accent); }
+}
+
 /* 面板标题栏：34px、固定不滚 —— 内容滚，标题不动 */
 .panel-title {
   flex: none;
@@ -1595,11 +1610,11 @@ button.s-del .ico { width: 12px; height: 12px; stroke-width: 2; }
   gap: 8px;
   padding: 10px 12px 12px;
   overflow: auto;
-  min-height: 120px;
-  max-height: min(70vh, 520px);
+  min-height: 0;
+  flex: 1 1 auto;
 }
 .asset-empty {
-  padding: 28px 12px;
+  padding: 12px 10px;
   text-align: center;
   font-size: 12px;
   line-height: 1.7;
@@ -1639,7 +1654,7 @@ button.s-del .ico { width: 12px; height: 12px; stroke-width: 2; }
 }
 @keyframes loading-rotate { to { transform: rotate(360deg); } }
 
-/* ---- 字体设置弹窗 ---- */.font-box { width: min(460px, 100%); }
+/* ---- 字体面板（右侧常驻） ---- */
 .font-body .field { grid-template-columns: 62px minmax(0, 1fr); }
 .font-body select,
 .font-body input {
@@ -1736,3 +1751,25 @@ button.s-del .ico { width: 12px; height: 12px; stroke-width: 2; }
 }
 .asset-name:hover { color: var(--accent); }
 .asset-meta { font-size: 11px; color: var(--ink-4); font-variant-numeric: tabular-nums; }
+
+/* 常驻面板比原来的弹窗窄：卡片改成两行（缩略图 + 信息一行，按钮一行） */
+.right .asset-card { flex-wrap: wrap; gap: 6px 8px; padding: 6px 8px; }
+.right .asset-thumb { width: 38px; height: 38px; }
+.right .asset-card .mini { flex: 1 1 0; padding: 3px 4px; font-size: 11px; }
+
+/* 字体列表：字号方块 + 名字/规格，和图片资源卡一个节奏 */
+.font-list { display: flex; flex-direction: column; gap: 6px; }
+.font-badge {
+  flex: none;
+  min-width: 34px;
+  height: 34px;
+  display: grid;
+  place-items: center;
+  border-radius: var(--r-sm);
+  background: var(--accent-weak);
+  color: var(--accent);
+  font-size: 12px;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+}
+.font-card { align-items: center; }

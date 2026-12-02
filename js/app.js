@@ -299,6 +299,8 @@
     renderInspector();
     renderCodeBody();   // 先渲染正文（顺带重建文本清单），页签才能拿到最新 labels
     renderTabs();
+    renderAssetsPanel();   /* 资源面板常驻：换工程/导入/撤销后列表必须跟着变 */
+    renderFontPanel();
     syncToolbar();
     deviceMeta.textContent = currentScreen().w + ' × ' + currentScreen().h;
   }
@@ -1925,7 +1927,7 @@
   // ------------------------------------------------------------- 图片资源管理
 
   var pendingAsset = null;   /* 已解码待命名的资源：{ asset, suggested, fileLabel } */
-  var assetsModalEl = null;
+  /* 图片/字体是右侧常驻面板，不再用弹窗 —— 顶栏按钮只负责滚过去并闪一下 */
 
   /** 资源名规范化：小写、非法字符转下划线 */
   function sanitizeAssetName(s) {
@@ -2196,10 +2198,7 @@
       var ins = document.createElement('button');
       ins.className = 'mini';
       ins.textContent = '插入画布';
-      ins.addEventListener('click', function () {
-        insertAssetNode(name);
-        closeAssetsModal();
-      });
+      ins.addEventListener('click', function () { insertAssetNode(name); });
       card.appendChild(ins);
 
       var del = document.createElement('button');
@@ -2213,36 +2212,81 @@
     body.appendChild(list);
   }
 
-  function openAssetsModal() {
-    assetsModalEl = document.getElementById('assets-modal');
-    assetsModalEl.hidden = false;
-    renderAssetsPanel();
-  }
-
-  function closeAssetsModal() {
-    if (assetsModalEl) {
-      assetsModalEl.hidden = true;
-      pendingAsset = null;
-    }
+  /** 顶栏按钮：滚到对应面板，短暂高亮，让用户知道资源在哪 */
+  function focusPanel(id) {
+    var panel = document.getElementById(id);
+    if (!panel) return;
+    panel.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+    panel.classList.remove('flash');
+    void panel.offsetWidth;              /* 强制重排，连续点也能重新触发动画 */
+    panel.classList.add('flash');
+    setTimeout(function () { panel.classList.remove('flash'); }, 1200);
   }
 
   /* ---------------------------------------------------------------- 字体设置 */
 
-  var fontModalEl = null;
-
-  function openFontModal() {
-    fontModalEl = document.getElementById('font-modal');
+  /**
+   * 字体面板：顶部表单来自 doc.settings，下面的列表把"已创建的字体资源"
+   * （每个字号 = 一个 ui_font_cjkNN.c）连同使用处数列出来 —— 和图片资源一个待遇。
+   */
+  function renderFontPanel() {
     var st = state.doc.settings || {};
     var sel = document.getElementById('font-family');
-    sel.value = st.fontFamily || 'simhei';
-    if (sel.selectedIndex < 0) sel.value = 'simhei';   /* 值不在列表里就回默认 */
-    document.getElementById('font-sizes-input').value =
-      Array.isArray(st.fontSizes) ? st.fontSizes.join(', ') : '14, 16, 20';
-    fontModalEl.hidden = false;
-  }
+    if (sel) {
+      sel.value = st.fontFamily || 'simhei';
+      if (sel.selectedIndex < 0) sel.value = 'simhei';   /* 值不在列表里就回默认 */
+    }
+    var inp = document.getElementById('font-sizes-input');
+    if (inp) inp.value = Array.isArray(st.fontSizes) ? st.fontSizes.join(', ') : '14, 16, 20';
 
-  function closeFontModal() {
-    if (fontModalEl) fontModalEl.hidden = true;
+    var sizes = Array.isArray(st.fontSizes) ? st.fontSizes.slice() : [14, 16, 20];
+    var meta = document.getElementById('font-meta');
+    if (meta) meta.textContent = sizes.length + ' 个字号';
+    var list = document.getElementById('font-list');
+    if (!list) return;
+    list.innerHTML = '';
+
+    if (!sizes.length) {
+      var empty = document.createElement('div');
+      empty.className = 'asset-empty';
+      empty.textContent = '还没有中文字号。在上方填字号（如 14, 16, 20）保存后，字库会按工程实际用到的字生成。';
+      list.appendChild(empty);
+      return;
+    }
+
+    /* 统计每个字号被多少控件引用：text_font = 'cjk14' 这种形式 */
+    var uses = {};
+    state.doc.screens.forEach(function (sc) {
+      (function walk(n) {
+        var f = n.text_font;
+        if (typeof f === 'string' && /^cjk\d+$/.test(f)) {
+          uses[f.slice(3)] = (uses[f.slice(3)] || 0) + 1;
+        }
+        (n.children || []).forEach(walk);
+      })(sc.root);
+    });
+
+    sizes.slice().sort(function (a, b) { return a - b; }).forEach(function (sz) {
+      var card = document.createElement('div');
+      card.className = 'asset-card font-card';
+      var badge = document.createElement('span');
+      badge.className = 'font-badge';
+      badge.textContent = sz;
+      card.appendChild(badge);
+      var mid = document.createElement('div');
+      mid.className = 'asset-card-mid';
+      var name = document.createElement('span');
+      name.className = 'asset-name';
+      name.textContent = 'cjk' + sz;
+      mid.appendChild(name);
+      var m = document.createElement('span');
+      m.className = 'asset-meta';
+      m.textContent = 'ui_font_cjk' + sz + '.c · ' +
+        (uses[sz] ? '使用 ' + uses[sz] + ' 处' : '未使用');
+      mid.appendChild(m);
+      card.appendChild(mid);
+      list.appendChild(card);
+    });
   }
 
   /**
@@ -2269,8 +2313,8 @@
     state.doc.settings.fontFamily = fam;
     state.doc.settings.fontSizes = uniq;
     pushHistory();
-    closeFontModal();
     toast('字体设置已保存，字库重新生成中…（需本机服务 npm start）', 'ok');
+    renderFontPanel();      /* 列表立即反映新字号 */
     renderInspector();      /* text_font 下拉的字号档位要跟着变 */
     loadFontTabs();
   }
@@ -3570,13 +3614,6 @@
   simModal.addEventListener('click', function (e) { if (e.target === simModal) simClose(); });
   document.addEventListener('keydown', function (e) {
     if (e.key === 'Escape' && !simModal.hidden) simClose();
-    if (e.key === 'Escape' && assetsModalEl && !assetsModalEl.hidden) closeAssetsModal();
-    if (e.key === 'Escape' && fontModalEl && !fontModalEl.hidden) closeFontModal();
-  });
-  /* 点弹窗遮罩空白处也能关掉资源面板 */
-  document.addEventListener('click', function (e) {
-    if (assetsModalEl && !assetsModalEl.hidden && e.target === assetsModalEl) closeAssetsModal();
-    if (fontModalEl && !fontModalEl.hidden && e.target === fontModalEl) closeFontModal();
   });
   /* 自动保存 2.5s 一拍，手快关页面也可能撞上未落盘的改动 —— 拦一下 */
   window.addEventListener('beforeunload', function (e) {
@@ -3591,12 +3628,10 @@
     e.target.value = '';
   });
 
-  /* 图片资源管理：顶栏入口打开面板，面板内「导入图片」选文件 */
-  document.getElementById('btn-assets').addEventListener('click', openAssetsModal);
-  document.getElementById('btn-font').addEventListener('click', openFontModal);
-  document.getElementById('btn-font-close').addEventListener('click', closeFontModal);
+  /* 图片/字体是常驻面板：顶栏按钮滚过去，面板内按钮做导入和保存 */
+  document.getElementById('btn-assets').addEventListener('click', function () { focusPanel('panel-assets'); });
+  document.getElementById('btn-font').addEventListener('click', function () { focusPanel('panel-fonts'); });
   document.getElementById('btn-font-save').addEventListener('click', saveFontSettings);
-  document.getElementById('btn-assets-close').addEventListener('click', closeAssetsModal);
   document.getElementById('btn-asset-import').addEventListener('click', function () {
     document.getElementById('file-image').click();
   });
@@ -3606,7 +3641,8 @@
     if (!f) return;
     decodeImageFile(f, function (asset, suggested, label) {
       pendingAsset = { asset: asset, suggested: suggested, fileLabel: label };
-      openAssetsModal();
+      focusPanel('panel-assets');
+      renderAssetsPanel();
     });
   });
 
