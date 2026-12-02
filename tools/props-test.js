@@ -109,18 +109,23 @@ async function main() {
     assert(results['1-属性库'].props >= 130, '属性数量应 >= 130');
     assert(results['1-属性库'].groups === 12, '应有 12 个分类');
 
-    // ---- 2. 默认只显示推荐集
+    // ---- 2. 默认面板：样式页一次列出全部属性，12 组全展开
     results['2-默认面板'] = await evaluate(`(() => {
       document.querySelectorAll('.tree-row')[1].click();
+      document.querySelectorAll('.main-tab')[1].click();   // 切到「样式」
       return {
-        groups: document.querySelectorAll('.prop-group').length,
+        groups: document.querySelectorAll('.prop-group-head').length,
         rows: document.querySelectorAll('.prop-row').length,
+        subTabs: document.querySelectorAll('.sub-tab').length,
         hasSearch: !!document.querySelector('.prop-search')
       };
     })()`);
     assert(results['2-默认面板'].hasSearch, '应有搜索框');
     const defaultRows = results['2-默认面板'].rows;
-    assert(defaultRows < 60, '默认不应铺开全部 132 个属性，实际 ' + defaultRows);
+    assert(results['2-默认面板'].groups >= 11, '样式分类应全部展开，实际 ' + results['2-默认面板'].groups);
+    assert(results['2-默认面板'].subTabs === results['2-默认面板'].groups,
+      '分组头与锚点 tab 数量应一致');
+    assert(defaultRows >= 120, '样式页应一次列出全部属性，实际 ' + defaultRows);
 
     // ---- 3. 搜索过滤
     results['3-搜索 blur'] = await evaluate(`(() => {
@@ -212,17 +217,19 @@ async function main() {
     assert(!results['7-清除'].noClear, '已设置的属性应有清除按钮');
     assert(!results['7-清除'].hasGrad, '清除后代码里不应再有该属性');
 
-    // ---- 8. 显示全部
-    results['8-显示全部'] = await evaluate(`(() => {
+    // ---- 8. 不再有「显示全部」开关，清空搜索即恢复全量
+    results['8-全部显示'] = await evaluate(`(() => {
       const s = document.querySelector('.prop-search');
       s.value = '';
       s.dispatchEvent(new Event('input', { bubbles: true }));
-      const cb = document.querySelector('.prop-switch input');
-      cb.checked = true;
-      cb.dispatchEvent(new Event('change', { bubbles: true }));
-      return { rows: document.querySelectorAll('.prop-row').length };
+      document.querySelectorAll('.main-tab')[1].click();   // 确保在「样式」页
+      return {
+        rows: document.querySelectorAll('.prop-row').length,
+        hasSwitch: !!document.querySelector('.prop-switch')
+      };
     })()`);
-    assert(results['8-显示全部'].rows > defaultRows, '显示全部后属性行应明显增多');
+    assert(!results['8-全部显示'].hasSwitch, '不应再出现「显示全部」勾选框');
+    assert(results['8-全部显示'].rows >= 120, '清空搜索后应恢复全部属性，实际 ' + results['8-全部显示'].rows);
 
     // ---- 9. 共享样式里同样能编辑高级属性
     results['9-样式编辑器'] = await evaluate(`(() => {

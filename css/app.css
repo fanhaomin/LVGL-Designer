@@ -958,14 +958,24 @@ button.s-del:hover { color: var(--danger); background: var(--danger-weak); borde
   border-bottom-color: var(--accent);
 }
 
-/* 二级 tab：12 个样式分类，自动换行，不需要横向滚 */
+/*
+ * 二级 tab：12 个样式分类的锚点导航。
+ * 属性现在全部展开，这排 tab 吸顶（贴在一级 tab 下），点一下滚到对应分组，
+ * 滚动时自动高亮当前所在组 —— 相当于长表格的 section 导航。
+ */
 .sub-tabs {
   display: flex;
   flex-wrap: wrap;
   gap: 4px;
   padding: 8px 12px;
   border-bottom: 1px solid var(--border-soft);
+  background: var(--surface-2);
+  position: sticky;
+  top: 0;                /* 共享样式编辑页没有一级 tab，直接贴顶 */
+  z-index: 7;
 }
+/* 有「常用/样式/事件」一级 tab 时，二级 tab 贴在其 34px 高度之下 */
+.inspector > .main-tabs ~ .sub-tabs { top: 34px; }
 .sub-tab {
   display: inline-flex;
   align-items: center;
@@ -1023,6 +1033,16 @@ button.s-del:hover { color: var(--danger); background: var(--danger-weak); borde
   color: var(--ink-3);
 }
 .grp-title:first-child { margin-top: 0; border-top: none; }
+
+/* 样式页分组头：左边组名，右边「已设 / 总数」—— 一眼看出哪组动过 */
+.prop-group-head .pg-meta {
+  margin-left: auto;
+  font-size: 9.5px;
+  font-weight: 600;
+  letter-spacing: 0;
+  color: var(--ink-4);
+  font-variant-numeric: tabular-nums;
+}
 
 /*
  * 表格行：属性名列（左）+ 值列（右），行间 1px 分隔线。
@@ -1195,10 +1215,6 @@ button.s-del:hover { color: var(--danger); background: var(--danger-weak); borde
   border-color: var(--accent);
   box-shadow: var(--ring);
 }
-
-.prop-switch { display: flex; align-items: center; gap: 6px; }
-.prop-switch input { margin: 0; width: 14px; height: 14px; accent-color: var(--accent); cursor: pointer; }
-.prop-switch label { font-size: 11px; color: var(--ink-3); cursor: pointer; }
 
 .prop-note { font-size: 11px; line-height: 1.6; color: var(--ink-4); padding: 6px 12px; }
 

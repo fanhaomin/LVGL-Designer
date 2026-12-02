@@ -52,11 +52,9 @@
     raw: {},
     fontRaw: {},
     propSearch: '',
-    propShowAll: false,
     propOpen: {},
-    /* 属性面板两级 tab：一级切「常用/样式/事件」，二级切 12 个样式分类 */
+    /* 属性面板两级 tab：一级切「常用/样式/事件」，二级是样式分类的锚点导航 */
     propMainTab: 'basic',
-    propTab: null,
     palQuery: '',
     zoom: 100,
     demoKey: null
@@ -961,14 +959,24 @@
   // ---------------------------------------------------------------- 属性面板
 
   /**
-   * 属性面板：一级 tab 切大块（常用 / 样式 / 事件），样式里再用二级 tab 切分类。
+   * 属性面板：一级 tab 切大块（常用 / 样式 / 事件），样式页再按 12 个分类分组。
    *
-   * 之前所有分节 + 12 个折叠组全堆在一屏，找 `border_color` 要滚过半页；
-   * 而且同时展开好几组，视觉上是一大片。两级 tab 让"当前只看一类"，
-   * 常用属性仍一眼可见 —— 这是编辑时改得最多的部分，不该藏进 tab。
+   * 样式页一次性列出全部属性（不再有"显示全部"开关，也不再只显示一组），
+   * 二级 tab 退化成锚点导航：点一下就滚到对应分组，滚轮滚动时自动高亮当前组。
+   * 这样"想找某个属性"靠搜索和跳转，"想浏览全部"直接往下滚 —— 两者不打架。
+   *
+   * 重渲染会重建整块 DOM（属性行很多），所以这里保存/恢复滚动位置，
+   * 否则改一个颜色就会跳回面板顶部。
    */
   function renderInspector() {
+    var keepScroll = inspectorEl.scrollTop;
+    renderInspectorBody();
+    if (inspectorEl.scrollTop !== keepScroll) inspectorEl.scrollTop = keepScroll;
+  }
+
+  function renderInspectorBody() {
     inspectorEl.innerHTML = '';
+    inspectorEl.onscroll = null;   /* 样式页的滚动高亮不能残留到其它页 */
 
     if (state.styleEdit) {
       renderStyleInspector(state.styleEdit);
@@ -1000,6 +1008,7 @@
       if (t.badge) b.appendChild(el('span', 'tab-badge', t.badge));
       b.addEventListener('click', function () {
         state.propMainTab = t.id;
+        inspectorEl.scrollTop = 0;   /* 切页从顶部看起 */
         renderInspector();
       });
       bar.appendChild(b);
@@ -1059,7 +1068,7 @@
 
   // ---------------------------------------------------------------- 完整属性
 
-  /** 搜索框 + 显示全部 开关 */
+  /** 搜索框（属性默认全部显示，不再需要"显示全部"开关） */
   function buildPropToolbar() {
     var box = el('div', 'prop-toolbar');
 
@@ -1071,6 +1080,7 @@
       state.propSearch = search.value;
       /* 搜索结果跨所有分类，必须确保在「样式」页 —— 否则搜了也看不见 */
       if (state.propSearch) state.propMainTab = 'style';
+      inspectorEl.scrollTop = 0;   /* 搜索结果从顶部看起 */
       renderInspector();
       // 重渲染后把焦点还给搜索框，否则每敲一个字就掉焦点
       var again = inspectorEl.querySelector('.prop-search');
@@ -1080,19 +1090,6 @@
       }
     });
     box.appendChild(search);
-
-    var row = el('div', 'prop-switch');
-    var cb = el('input');
-    cb.type = 'checkbox';
-    cb.checked = state.propShowAll;
-    var lbl = el('label', null, '显示全部 ' + LV.PROPS.length + ' 个属性');
-    cb.addEventListener('change', function () {
-      state.propShowAll = cb.checked;
-      renderInspector();
-    });
-    row.appendChild(cb);
-    row.appendChild(lbl);
-    box.appendChild(row);
 
     return box;
   }
@@ -1109,35 +1106,30 @@
   }
 
   /**
-   * 二级 tab：12 个样式分类横向排成 tab 条，同一时间只显示一组。
+   * 样式属性：12 个分类全部展开，属性全量列出（不再有"显示全部"开关）。
    *
-   * 搜索是例外 —— 搜索词跨所有分类生效，此时忽略 tab 直接列出所有匹配项，
-   * 否则用户搜 `blur` 还得先猜它在「模糊特效」组里，那搜索就没意义了。
+   * 二级 tab 不再"切走"其他组，而是当锚点用：点一下滚到该组，滚动时自动高亮
+   * 当前所在组。搜索时跨组过滤，只留下有命中的组，此时不画 tab（结果跨组，
+   * 画 tab 反而误导）。
    */
   function renderPropGroups(node, W) {
     var q = state.propSearch.trim().toLowerCase();
-    var recommended = W.fields || [];
 
     /* 共享样式是真实存在的第二层：node 自己没设、但引用的样式里设了，
        LVGL 里就是 lv_obj_add_style 提供的值。面板必须如实标注。 */
     var inherited = (node.style && state.doc.styles) ? state.doc.styles[node.style] : null;
 
-    /* 先给每个组算好条目，tab 上要显示"已设/总数" */
     var groups = LV.PROP_GROUPS.map(function (grp) {
       var all = LV.PROPS.filter(function (p) {
         if (p.name === 'x' || p.name === 'y' || p.name === 'width' || p.name === 'height') return false;
         return p.group === grp.id;
       });
-      var items = all.filter(function (p) {
-        if (q) return propMatches(p, q);
-        if (state.propShowAll) return true;
-        return propIsSet(node, p.name) || recommended.indexOf(p.name) >= 0;
-      });
+      var items = q ? all.filter(function (p) { return propMatches(p, q); }) : all;
       return {
         grp: grp, all: all, items: items,
         setCount: all.filter(function (p) { return propIsSet(node, p.name); }).length
       };
-    }).filter(function (g) { return g.all.length && (q || g.items.length); });
+    }).filter(function (g) { return g.all.length && g.items.length; });
 
     if (!groups.length) {
       inspectorEl.appendChild(el('div', 'prop-empty',
@@ -1145,38 +1137,72 @@
       return;
     }
 
-    /* 搜索时不画 tab 条（结果跨组，画了反而误导） */
+    var strip = null;
     if (!q) {
-      /* 默认选中"有已设置项"的第一个组，避免一进来是空白页 */
-      if (!state.propTab || !groups.some(function (g) { return g.grp.id === state.propTab; })) {
-        state.propTab = (groups.filter(function (g) { return g.setCount > 0; })[0] || groups[0]).grp.id;
-      }
-      var strip = el('div', 'sub-tabs');
+      strip = el('div', 'sub-tabs');
       groups.forEach(function (g) {
-        var count = g.setCount ? '<span class="tab-badge">' + g.setCount + '</span>' : '';
-        var b = el('button', 'sub-tab' + (state.propTab === g.grp.id ? ' active' : ''),
-          g.grp.label);
+        var b = el('button', 'sub-tab', g.grp.label);
         if (g.setCount) b.appendChild(el('span', 'tab-badge', String(g.setCount)));
         b.dataset.group = g.grp.id;
         b.addEventListener('click', function () {
-          state.propTab = g.grp.id;
-          renderInspector();
+          var head = inspectorEl.querySelector('[data-group-head="' + g.grp.id + '"]');
+          if (!head) return;
+          var rel = head.getBoundingClientRect().top -
+            inspectorEl.getBoundingClientRect().top + inspectorEl.scrollTop;
+          inspectorEl.scrollTo({ top: Math.max(0, rel - subTabPad(strip)), behavior: 'smooth' });
         });
         strip.appendChild(b);
       });
       inspectorEl.appendChild(strip);
     }
 
-    var shown = groups.filter(function (g) { return q || g.grp.id === state.propTab; });
-    shown.forEach(function (g) {
-      if (!g.items.length) {
-        inspectorEl.appendChild(el('div', 'prop-empty', '本组没有可显示的属性'));
-        return;
-      }
+    groups.forEach(function (g) {
+      var head = el('div', 'grp-title prop-group-head');
+      head.dataset.groupHead = g.grp.id;
+      head.appendChild(el('span', 'pg-name', g.grp.label));
+      head.appendChild(el('span', 'pg-meta', g.setCount + ' / ' + g.all.length));
+      inspectorEl.appendChild(head);
+
       var body = el('div', 'prop-body');
       g.items.forEach(function (p) { body.appendChild(buildPropRow(node, p, inherited)); });
       inspectorEl.appendChild(body);
     });
+
+    if (strip) bindGroupScrollSpy(strip, groups);
+  }
+
+  /** 二级 tab 是吸顶的，锚点滚动要留出「一级 tab + 二级 tab」的高度 */
+  function subTabPad(strip) {
+    var bar = inspectorEl.querySelector('.main-tabs');
+    return (bar ? bar.offsetHeight : 0) + strip.offsetHeight + 6;
+  }
+
+  /** 滚动时把当前所在分组对应的二级 tab 高亮 */
+  function bindGroupScrollSpy(strip, groups) {
+    var heads = groups.map(function (g) {
+      return inspectorEl.querySelector('[data-group-head="' + g.grp.id + '"]');
+    }).filter(Boolean);
+    if (!heads.length) return;
+
+    function spy() {
+      var top0 = inspectorEl.getBoundingClientRect().top;
+      var pad = subTabPad(strip) + 2;
+      var current = heads[0];
+      heads.forEach(function (h) {
+        if (h.getBoundingClientRect().top - top0 <= pad) current = h;
+      });
+      var id = current.dataset.groupHead;
+      Array.prototype.forEach.call(strip.querySelectorAll('.sub-tab'), function (b) {
+        b.classList.toggle('active', b.dataset.group === id);
+      });
+    }
+
+    var raf = 0;
+    inspectorEl.onscroll = function () {
+      if (raf) return;
+      raf = requestAnimationFrame(function () { raf = 0; spy(); });
+    };
+    spy();
   }
 
   /** 单个样式属性行 */
