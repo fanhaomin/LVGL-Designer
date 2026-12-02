@@ -2273,11 +2273,72 @@
   function focusPanel(id) {
     var panel = document.getElementById(id);
     if (!panel) return;
+    /* 面板被收起来了就先展开，否则滚过去只看得到一条标题 */
+    var fold = panel.querySelector('.panel-fold');
+    if (fold && panel.classList.contains('collapsed')) fold.click();
     panel.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
     panel.classList.remove('flash');
     void panel.offsetWidth;              /* 强制重排，连续点也能重新触发动画 */
     panel.classList.add('flash');
     setTimeout(function () { panel.classList.remove('flash'); }, 1200);
+  }
+
+  /* ---------------------------------------------------------------- 面板折叠 */
+
+  var PANEL_FOLD_KEY = 'lvgl.panels.collapsed';
+
+  /** 面板的稳定标识：优先用 id（panel-assets），否则从类名推（panel-layers），属性面板兜底 */
+  function panelKey(panel) {
+    if (panel.id) return panel.id.replace(/^panel-/, '');
+    var m = /(?:^|\s)panel-([a-z]+)(?:\s|$)/.exec(panel.className);
+    return m ? m[1] : 'inspector';
+  }
+
+  /**
+   * 给每个面板标题栏挂一个折叠箭头：左侧控件库/图层/样式库、右侧图片/字体/属性，
+   * 全部能收成 34px 的标题条。折叠状态写 localStorage，下次打开还是你摆的样子。
+   *
+   * 标题里已有 .title-actions（新建/导入/保存这类按钮）时，箭头接在它们后面；
+   * 没有的话自己 margin-left:auto 贴右，避免孤零零挂在标题文字旁边。
+   */
+  function initPanelCollapse() {
+    var saved = {};
+    try { saved = JSON.parse(localStorage.getItem(PANEL_FOLD_KEY) || '{}') || {}; } catch (e) { saved = {}; }
+
+    Array.prototype.forEach.call(document.querySelectorAll('.panel'), function (panel) {
+      var title = panel.querySelector('.panel-title');
+      if (!title || title.querySelector('.panel-fold')) return;
+
+      var key = panelKey(panel);
+      var nameEl = title.querySelector('span');
+
+      var btn = el('button', 'mini panel-fold');
+      btn.type = 'button';
+      btn.innerHTML = '<svg class="ico"><use href="#i-chev-down"/></svg>';
+
+      var actions = title.querySelector('.title-actions');
+      if (actions) actions.appendChild(btn);
+      else { btn.classList.add('end'); title.appendChild(btn); }
+
+      function apply(collapsed) {
+        panel.classList.toggle('collapsed', collapsed);
+        btn.title = collapsed ? '展开' : '收起';
+        btn.setAttribute('aria-label', btn.title + '「' + (nameEl ? nameEl.textContent : '') + '」');
+        btn.setAttribute('aria-expanded', String(!collapsed));
+      }
+
+      apply(!!saved[key]);
+
+      btn.addEventListener('click', function (ev) {
+        ev.stopPropagation();
+        var collapsed = !panel.classList.contains('collapsed');
+        apply(collapsed);
+        saved[key] = collapsed;
+        try { localStorage.setItem(PANEL_FOLD_KEY, JSON.stringify(saved)); } catch (e) { /* 隐私模式 */ }
+        /* 属性面板展开后内容很长，把标题栏带回视野，免得停在半截 */
+        if (!collapsed) panel.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+      });
+    });
   }
 
   /* ---------------------------------------------------------------- 字体设置 */
@@ -3877,6 +3938,7 @@
   state.selectedId = null;
   state.tabKey = 'screen:' + state.activeScreenId;
   renderAll();
+  initPanelCollapse();     /* 六个面板的折叠箭头 + 上次的折叠状态 */
   loadFontTabs();          /* 服务在的话，把字体页签异步补进代码面板 */
   setProjStatus('未命名工程');
   tryRestoreProject();     /* 上次的工程文件夹：权限还在就直接续上，否则给「恢复」按钮 */

@@ -334,6 +334,18 @@ input[type="search"]::-webkit-search-cancel-button { -webkit-appearance: none; }
 .panel-fonts  { flex: 0 0 218px; min-height: 0; }
 .right > .panel.grow { min-height: 0; }
 
+/*
+ * 面板折叠：点标题栏右侧的箭头，整块收成 34px 高的标题条。
+ * 左右两侧六个面板都适用 —— 想让属性表更高，把「图片资源」「字体」收起来即可。
+ * flex 用 !important 是因为各面板原本有固定 basis（192 / 218px），折叠后必须让位。
+ */
+.panel.collapsed { flex: 0 0 auto !important; max-height: none; }
+.panel.collapsed > :not(.panel-title) { display: none; }
+.panel-fold { flex: none; }
+.panel-fold .ico { transition: transform .16s var(--ease); }
+.panel.collapsed .panel-fold .ico { transform: rotate(-90deg); }
+.panel-fold.end { margin-left: auto; }   /* 标题里没有 .title-actions 时，自己贴右 */
+
 /* 顶栏按钮点过来时闪一下边框，告诉用户"资源在这个面板里" */
 .panel.flash { animation: panel-flash 1.2s ease; }
 @keyframes panel-flash {
