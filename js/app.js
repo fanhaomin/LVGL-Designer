@@ -54,6 +54,9 @@
     propSearch: '',
     propShowAll: false,
     propOpen: {},
+    /* 属性面板两级 tab：一级切「常用/样式/事件」，二级切 12 个样式分类 */
+    propMainTab: 'basic',
+    propTab: null,
     palQuery: '',
     zoom: 100,
     demoKey: null
@@ -957,6 +960,13 @@
 
   // ---------------------------------------------------------------- 属性面板
 
+  /**
+   * 属性面板：一级 tab 切大块（常用 / 样式 / 事件），样式里再用二级 tab 切分类。
+   *
+   * 之前所有分节 + 12 个折叠组全堆在一屏，找 `border_color` 要滚过半页；
+   * 而且同时展开好几组，视觉上是一大片。两级 tab 让"当前只看一类"，
+   * 常用属性仍一眼可见 —— 这是编辑时改得最多的部分，不该藏进 tab。
+   */
   function renderInspector() {
     inspectorEl.innerHTML = '';
 
@@ -976,14 +986,46 @@
     var W = LV.WIDGETS[node.type];
     inspectorName.textContent = node.type;
 
+    /* 一级 tab：消息数标一下"已设属性数"，样式页有改动时一眼看得见 */
+    var setTotal = 0;
+    LV.PROPS.forEach(function (p) { if (propIsSet(node, p.name)) setTotal++; });
+    var tabs = [
+      { id: 'basic', label: '常用', badge: '' },
+      { id: 'style', label: '样式', badge: setTotal ? String(setTotal) : '' },
+      { id: 'events', label: '事件', badge: (node.events || []).length ? String((node.events || []).length) : '' }
+    ];
+    var bar = el('div', 'main-tabs');
+    tabs.forEach(function (t) {
+      var b = el('button', 'main-tab' + (state.propMainTab === t.id ? ' active' : ''), t.label);
+      if (t.badge) b.appendChild(el('span', 'tab-badge', t.badge));
+      b.addEventListener('click', function () {
+        state.propMainTab = t.id;
+        renderInspector();
+      });
+      bar.appendChild(b);
+    });
+    inspectorEl.appendChild(bar);
+
+    /* 搜索框全局常驻：在「常用」页也能搜样式属性，输入后自动切到样式页 */
+    inspectorEl.appendChild(buildPropToolbar());
+
+    if (state.propMainTab === 'basic') renderBasicTab(node, W);
+    else if (state.propMainTab === 'style') {
+      renderPropGroups(node, W);
+    } else {
+      inspectorEl.appendChild(el('div', 'grp-title', '事件'));
+      inspectorEl.appendChild(buildEventsSection(node));
+    }
+  }
+
+  /** 常用 tab：标识 / 共享样式 / 布局 / 控件专属 —— 编辑时改得最多的部分 */
+  function renderBasicTab(node, W) {
     inspectorEl.appendChild(el('div', 'grp-title', '标识'));
     inspectorEl.appendChild(buildNameField(node));
 
-    // 共享样式引用
     inspectorEl.appendChild(el('div', 'grp-title', '共享样式'));
     inspectorEl.appendChild(buildStyleRefField(node));
 
-    // 布局四件套：走 set_pos / set_size，不走样式
     if (!node.isScreen) {
       inspectorEl.appendChild(el('div', 'grp-title', '布局'));
       ['x', 'y', 'w', 'h'].forEach(function (k) {
@@ -992,7 +1034,6 @@
       });
     }
 
-    // 控件专属字段（text / value / min / max / checked / src / 部件颜色）
     var ownFields = (W.fields || []).filter(function (f) {
       return !LV.PROP[f] && f !== 'x' && f !== 'y' && f !== 'w' && f !== 'h';
     });
@@ -1001,30 +1042,13 @@
       ownFields.forEach(function (f) { inspectorEl.appendChild(buildField(node, f)); });
     }
 
-    /*
-     * 有些控件需要 lv_conf.h 里的宏，或者有非平凡的用法（菜单四级结构、
-     * Lottie 依赖 ThorVG）。这些必须写在面板上，不能只藏在文档里 ——
-     * 否则用户会在编译报错时才第一次知道。
-     */
     if (W.needs || W.note) {
       var nt = el('div', 'prop-note widget-note');
-      if (W.needs) {
-        var badge = el('span', 'need-badge', '需要 ' + W.needs);
-        nt.appendChild(badge);
-      }
+      if (W.needs) nt.appendChild(el('span', 'need-badge', '需要 ' + W.needs));
       if (W.note) nt.appendChild(el('span', null, W.note));
       inspectorEl.appendChild(nt);
     }
 
-    // 完整样式属性：12 个可折叠分类 + 搜索
-    inspectorEl.appendChild(buildPropToolbar());
-    renderPropGroups(node, W);
-
-    // 事件
-    inspectorEl.appendChild(el('div', 'grp-title', '事件'));
-    inspectorEl.appendChild(buildEventsSection(node));
-
-    // 页面操作
     if (node.isScreen) {
       inspectorEl.appendChild(el('div', 'grp-title', '页面'));
       var del = el('button', 'wide-btn danger', '删除此页面');
@@ -1045,10 +1069,8 @@
     search.value = state.propSearch;
     search.addEventListener('input', function () {
       state.propSearch = search.value;
-      // 搜索时自动展开全部匹配分类
-      if (state.propSearch) {
-        LV.PROP_GROUPS.forEach(function (g) { state.propOpen[g.id] = true; });
-      }
+      /* 搜索结果跨所有分类，必须确保在「样式」页 —— 否则搜了也看不见 */
+      if (state.propSearch) state.propMainTab = 'style';
       renderInspector();
       // 重渲染后把焦点还给搜索框，否则每敲一个字就掉焦点
       var again = inspectorEl.querySelector('.prop-search');
@@ -1086,66 +1108,75 @@
       (p.group.indexOf(q) >= 0);
   }
 
-  /** 渲染 12 个分类 */
+  /**
+   * 二级 tab：12 个样式分类横向排成 tab 条，同一时间只显示一组。
+   *
+   * 搜索是例外 —— 搜索词跨所有分类生效，此时忽略 tab 直接列出所有匹配项，
+   * 否则用户搜 `blur` 还得先猜它在「模糊特效」组里，那搜索就没意义了。
+   */
   function renderPropGroups(node, W) {
     var q = state.propSearch.trim().toLowerCase();
     var recommended = W.fields || [];
-    var totalSet = 0;
-    /*
-     * 共享样式是真实存在的第二层：node 自己没设、但引用的样式里设了，
-     * 在 LVGL 里就是 lv_obj_add_style 提供的值。面板必须如实标注，
-     * 否则用户会以为圆角和背景"没生效"。
-     */
+
+    /* 共享样式是真实存在的第二层：node 自己没设、但引用的样式里设了，
+       LVGL 里就是 lv_obj_add_style 提供的值。面板必须如实标注。 */
     var inherited = (node.style && state.doc.styles) ? state.doc.styles[node.style] : null;
 
-    LV.PROP_GROUPS.forEach(function (grp) {
+    /* 先给每个组算好条目，tab 上要显示"已设/总数" */
+    var groups = LV.PROP_GROUPS.map(function (grp) {
       var all = LV.PROPS.filter(function (p) {
-        // x / y / width / height 由上方「布局」块用 set_pos/set_size 管，
-        // 这里再出现一次只会让人以为有两套值。
         if (p.name === 'x' || p.name === 'y' || p.name === 'width' || p.name === 'height') return false;
         return p.group === grp.id;
       });
-      if (!all.length) return;
-
       var items = all.filter(function (p) {
         if (q) return propMatches(p, q);
         if (state.propShowAll) return true;
         return propIsSet(node, p.name) || recommended.indexOf(p.name) >= 0;
       });
-      if (!items.length) return;
+      return {
+        grp: grp, all: all, items: items,
+        setCount: all.filter(function (p) { return propIsSet(node, p.name); }).length
+      };
+    }).filter(function (g) { return g.all.length && (q || g.items.length); });
 
-      var setCount = all.filter(function (p) { return propIsSet(node, p.name); }).length;
-      totalSet += items.filter(function (p) { return propIsSet(node, p.name); }).length;
+    if (!groups.length) {
+      inspectorEl.appendChild(el('div', 'prop-empty',
+        q ? '没有匹配「' + state.propSearch + '」的属性' : '没有可显示的属性'));
+      return;
+    }
 
-      // 搜索时无条件下展开；否则读折叠状态；默认展开「有已设置项」的组
-      var open = q ? true : (state.propOpen[grp.id] !== undefined
-        ? state.propOpen[grp.id]
-        : setCount > 0 || items.some(function (p) { return recommended.indexOf(p.name) >= 0; }));
-
-      var head = el('div', 'prop-group' + (setCount > 0 ? ' has-set' : ''));
-      var caret = el('span', 'caret');
-      caret.appendChild(icon(open ? 'i-chev-down' : 'i-chev-right'));
-      head.appendChild(caret);
-      head.appendChild(el('span', 'pg-name', grp.label));
-      head.appendChild(el('span', 'pg-count', setCount + '/' + all.length));
-      head.addEventListener('click', function () {
-        state.propOpen[grp.id] = !open;
-        renderInspector();
+    /* 搜索时不画 tab 条（结果跨组，画了反而误导） */
+    if (!q) {
+      /* 默认选中"有已设置项"的第一个组，避免一进来是空白页 */
+      if (!state.propTab || !groups.some(function (g) { return g.grp.id === state.propTab; })) {
+        state.propTab = (groups.filter(function (g) { return g.setCount > 0; })[0] || groups[0]).grp.id;
+      }
+      var strip = el('div', 'sub-tabs');
+      groups.forEach(function (g) {
+        var count = g.setCount ? '<span class="tab-badge">' + g.setCount + '</span>' : '';
+        var b = el('button', 'sub-tab' + (state.propTab === g.grp.id ? ' active' : ''),
+          g.grp.label);
+        if (g.setCount) b.appendChild(el('span', 'tab-badge', String(g.setCount)));
+        b.dataset.group = g.grp.id;
+        b.addEventListener('click', function () {
+          state.propTab = g.grp.id;
+          renderInspector();
+        });
+        strip.appendChild(b);
       });
-      inspectorEl.appendChild(head);
+      inspectorEl.appendChild(strip);
+    }
 
-      if (!open) return;
-
+    var shown = groups.filter(function (g) { return q || g.grp.id === state.propTab; });
+    shown.forEach(function (g) {
+      if (!g.items.length) {
+        inspectorEl.appendChild(el('div', 'prop-empty', '本组没有可显示的属性'));
+        return;
+      }
       var body = el('div', 'prop-body');
-      items.forEach(function (p) {
-        body.appendChild(buildPropRow(node, p, inherited));
-      });
+      g.items.forEach(function (p) { body.appendChild(buildPropRow(node, p, inherited)); });
       inspectorEl.appendChild(body);
     });
-
-    if (q && !inspectorEl.querySelector('.prop-body')) {
-      inspectorEl.appendChild(el('div', 'prop-empty', '没有匹配「' + state.propSearch + '」的属性'));
-    }
   }
 
   /** 单个样式属性行 */

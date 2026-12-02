@@ -921,6 +921,89 @@ button.s-del:hover { color: var(--danger); background: var(--danger-weak); borde
   background: var(--surface);
 }
 
+/* ---------- 属性面板两级 tab ---------- */
+/* 一级 tab：常用 / 样式 / 事件，通栏贴顶 */
+.main-tabs {
+  display: flex;
+  align-items: stretch;
+  gap: 0;
+  padding: 0 12px;
+  border-bottom: 1px solid var(--border-soft);
+  background: var(--surface-2);
+  position: sticky;
+  top: 0;
+  z-index: 8;
+}
+.main-tab {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  height: 34px;
+  padding: 0 12px;
+  border: none;
+  border-bottom: 2px solid transparent;
+  background: transparent;
+  color: var(--ink-3);
+  font: inherit;
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.main-tab:first-child { padding-left: 2px; }
+.main-tab:hover { color: var(--ink); }
+.main-tab.active {
+  color: var(--accent);
+  font-weight: 650;
+  border-bottom-color: var(--accent);
+}
+
+/* 二级 tab：12 个样式分类，自动换行，不需要横向滚 */
+.sub-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--border-soft);
+}
+.sub-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 24px;
+  padding: 0 8px;
+  border: 1px solid var(--border-soft);
+  border-radius: 5px;
+  background: var(--surface);
+  color: var(--ink-3);
+  font: inherit;
+  font-size: 11px;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background .1s var(--ease), border-color .1s var(--ease);
+}
+.sub-tab:hover { border-color: var(--border-strong); color: var(--ink); }
+.sub-tab.active {
+  background: var(--accent-weak);
+  border-color: var(--accent);
+  color: var(--accent);
+  font-weight: 600;
+}
+.tab-badge {
+  display: inline-grid;
+  place-items: center;
+  min-width: 15px;
+  height: 15px;
+  padding: 0 3px;
+  border-radius: 8px;
+  background: var(--accent-weak);
+  color: var(--accent);
+  font-size: 9px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+.sub-tab.active .tab-badge { background: var(--accent); color: #fff; }
+
 /*
  * 分节行 = 表格的分组表头：通栏浅底 + 上下细线，像表格里的 category 行，
  * 不再是一堆飘着的"下划线小标题"。
@@ -1176,9 +1259,10 @@ button.s-del:hover { color: var(--danger); background: var(--danger-weak); borde
 
 /*
  * 属性名默认只显示中文 —— 英文 API 名（border_color 这种）不该常驻占两行。
- * 鼠标移到该行时才以浮层显示，且用 absolute 不占布局，避免 hover 时整表跳动。
+ * 悬停时英文名接在中文右侧同一行显示：既不占额外行高，也不会像浮层那样
+ * 盖住下一行的输入框（上一版 absolute 浮层在密集表格里会挡住相邻属性）。
  */
-.pr-left { display: flex; flex-direction: column; min-width: 0; gap: 1px; position: relative; }
+.pr-left { display: flex; align-items: center; gap: 6px; min-width: 0; }
 
 .pr-label {
   font-size: 11.5px;
@@ -1196,19 +1280,9 @@ button.s-del:hover { color: var(--danger); background: var(--danger-weak); borde
   max-width: 240px;
   overflow: hidden;
   text-overflow: ellipsis;
-  /* 浮层：贴在属性行下方，带底色和边框，盖住下一行但不当场改变表格行高 */
-  position: absolute;
-  left: 0;
-  top: calc(100% + 2px);
-  z-index: 6;
-  padding: 2px 6px;
-  background: var(--surface);
-  border: 1px solid var(--border-soft);
-  border-radius: 4px;
-  box-shadow: 0 3px 8px rgba(16, 24, 40, .12);
-  pointer-events: none;
+  flex: none;
 }
-.prop-row:hover .pr-code { display: block; }   /* 悬停整行即可看到英文名 */
+.prop-row:hover .pr-code { display: inline; }   /* 悬停整行即可看到英文名 */
 .prop-row.unset .pr-label { color: var(--ink-3); }
 .prop-row.unset .pr-code { opacity: .5; }
 
