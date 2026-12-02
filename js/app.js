@@ -2615,6 +2615,105 @@
   var drag = null;
 
   /*
+   * 对齐吸附 —— 跟 EEZ Studio 一个手感：
+   * 拖控件时把它自己的「左/中/右、上/中/下」六条线，去够父容器的
+   * 「左/中/右、上/中/下」和每个同级控件的同样三条线，差得最近且在阈值内就吸过去，
+   * 同时画一条贯穿画板的参考线。按 Alt 临时不吸，留给需要 1px 微调的时候。
+   *
+   * 阈值按"屏幕像素"定义再除回缩放比：200% 下屏幕上 6px 只是画布 3px，
+   * 若直接拿画布像素当阈值，放大后会觉得怎么都碰不到线。
+   */
+  var SNAP_SCREEN_PX = 6;
+
+  /** 算吸附偏移 + 要画的参考线（at 是相对父容器的画布坐标） */
+  function computeSnap(found, x, y) {
+    var node = found.node;
+    var parent = found.parent;
+    var out = { dx: 0, dy: 0, guides: [] };
+    if (!parent) return out;
+
+    var k = state.zoom / 100 || 1;
+    var th = SNAP_SCREEN_PX / k;
+    var w = Number(node.w) || 0;
+    var h = Number(node.h) || 0;
+    var PW = Number(parent.w) || 0;
+    var PH = Number(parent.h) || 0;
+
+    /* 候选线：父容器三条 + 每个同级控件三条。0 那条永远有效（w/h 未知也能左/上贴边） */
+    var xs = [{ at: 0 }];
+    var ys = [{ at: 0 }];
+    if (PW > 0) { xs.push({ at: PW / 2 }, { at: PW }); }
+    if (PH > 0) { ys.push({ at: PH / 2 }, { at: PH }); }
+    (parent.children || []).forEach(function (s) {
+      if (s.id === node.id) return;
+      var sx = Number(s.x) || 0, sy = Number(s.y) || 0;
+      var sw = Number(s.w) || 0, sh = Number(s.h) || 0;
+      xs.push({ at: sx }, { at: sx + sw / 2 }, { at: sx + sw });
+      ys.push({ at: sy }, { at: sy + sh / 2 }, { at: sy + sh });
+    });
+
+    /** 自身三条线逐条去够候选线，取绝对差最小的一处 */
+    function nearest(pos, size, lines) {
+      var mine = size > 0 ? [0, size / 2, size] : [0];
+      var pick = null;
+      mine.forEach(function (off) {
+        var cur = pos + off;
+        lines.forEach(function (t) {
+          var d = t.at - cur;
+          if (Math.abs(d) <= th && (!pick || Math.abs(d) < Math.abs(pick.d))) {
+            pick = { d: d, at: t.at };
+          }
+        });
+      });
+      return pick;
+    }
+
+    var bx = nearest(x, w, xs);
+    var by = nearest(y, h, ys);
+    if (bx) { out.dx = bx.d; out.guides.push({ axis: 'x', at: bx.at }); }
+    if (by) { out.dy = by.d; out.guides.push({ axis: 'y', at: by.at }); }
+    return out;
+  }
+
+  /**
+   * 画参考线。线贯穿整块画板（不是只到父容器边界）—— 跨容器对齐时更好读。
+   * 父容器在屏幕里的偏移从 DOM 读：缩放、padding、border 都由浏览器算好，
+   * 比在 IR 里累加祖先 x/y 可靠。
+   */
+  function drawGuides(sid, guides, parentId) {
+    var be = boardEls[sid];
+    if (!be) return;
+    var layer = be.screen.querySelector('.snap-guides');
+    if (!guides || !guides.length) {
+      if (layer) layer.remove();
+      return;
+    }
+    var k = state.zoom / 100 || 1;
+    var sr = be.screen.getBoundingClientRect();
+    var pel = (parentId && be.elByNodeId[parentId]) || be.screen;
+    var pr = pel.getBoundingClientRect();
+    var baseX = (pr.left - sr.left) / k;
+    var baseY = (pr.top - sr.top) / k;
+
+    if (!layer) { layer = el('div', 'snap-guides'); be.screen.appendChild(layer); }
+    layer.innerHTML = '';
+    guides.forEach(function (g) {
+      var d = el('div', 'snap-guide ' + (g.axis === 'x' ? 'snap-v' : 'snap-h'));
+      if (g.axis === 'x') d.style.left = (baseX + g.at) + 'px';
+      else d.style.top = (baseY + g.at) + 'px';
+      layer.appendChild(d);
+    });
+  }
+
+  /** 松手/切页时把参考线收掉（画布重建会带走它，但最后那一帧不会重建） */
+  function clearGuides(sid) {
+    var be = boardEls[sid];
+    if (!be) return;
+    var layer = be.screen.querySelector('.snap-guides');
+    if (layer) layer.remove();
+  }
+
+  /*
    * 事件挂在整个画布区，而不是某个 .screen 上。
    * 页面是动态生成的、每次重绘都会换一批 DOM，逐个绑等于给自己留一个
    * "重建后忘了重绑"的坑；而且现在同时有好几块画板，本来就要先判断点在哪一块。
@@ -2680,16 +2779,25 @@
 
     var found = IR.findNode(currentScreen().root, drag.id);
     if (!found) return;
-    found.node.x = drag.ox + dx;
-    found.node.y = drag.oy + dy;
+
+    var nx = drag.ox + dx;
+    var ny = drag.oy + dy;
+
+    /* Alt = 临时关掉吸附，键盘上按住就能 1px 微调，不用去找开关 */
+    var snap = e.altKey ? { dx: 0, dy: 0, guides: [] } : computeSnap(found, nx, ny);
+    found.node.x = Math.round(nx + snap.dx);
+    found.node.y = Math.round(ny + snap.dy);
+
     state.screenOps[drag.sid] = LV.Commands.build(state.doc, drag.sid);
     renderCanvas(drag.sid);
     refreshGeom(found.node);
+    drawGuides(drag.sid, snap.guides, found.parent ? found.parent.id : null);
   }
 
   document.addEventListener('pointerup', function () {
     if (!drag) return;
     if (drag.raf) cancelAnimationFrame(drag.raf);
+    clearGuides(drag.sid);
     var moved = drag.moved;
     drag = null;
     if (moved) {

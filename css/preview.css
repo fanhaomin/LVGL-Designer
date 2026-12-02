@@ -428,3 +428,13 @@
 /* ---- 媒体占位 ---- */
 .el.image.canvas { border-style: solid; border-color: #e0e0e0; background: #ffffff; }
 .el.image.media-tag { font-size: 10px; }
+
+/*
+ * 对齐吸附参考线：拖动时临时插进 .screen，松手即移除。
+ * 单独一层 pointer-events:none，不参与点选；z-index 压在控件之上。
+ * 1px 实线而不是虚线 —— 虚线在缩放 50% 以下会碎成点，看不清对齐到哪。
+ */
+.snap-guides { position: absolute; inset: 0; pointer-events: none; z-index: 60; }
+.snap-guide { position: absolute; background: #ff2d6f; }
+.snap-guide.snap-v { top: 0; bottom: 0; width: 1px; margin-left: -.5px; }
+.snap-guide.snap-h { left: 0; right: 0; height: 1px; margin-top: -.5px; }
