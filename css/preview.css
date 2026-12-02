@@ -137,6 +137,9 @@
   overflow: hidden;
 }
 
+/* 有真实像素时，占位态的虚线框和文字提示都该消失 */
+.el.image.has-asset { border: 0; color: transparent; }
+
 /* ---- 线条 ---- */
 .el.line { pointer-events: none; }
 .el.line svg { width: 100%; height: 100%; overflow: visible; }

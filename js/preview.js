@@ -397,6 +397,9 @@
 
   function paintAsset(el, asset) {
     el.textContent = '';
+    /* 占位态的灰色虚线框只该在「没有真实像素」时出现；
+       导入了图片还留着它，图标外面会凭空多一圈框。 */
+    el.classList.add('has-asset');
     el.style.backgroundImage = 'url(' + assetToDataUrl(asset) + ')';
     el.style.backgroundSize = '100% 100%';
     el.style.backgroundPosition = 'center';

@@ -3225,10 +3225,11 @@
   }
 
   /**
-   * 「示例」在两个内置工程之间轮换。启动时已经自动展示 glass-panel，
-   * 所以第一次点击切到 smart-home，再点切回来 —— 不用弹菜单也能都看得到。
+   * 「示例」在三个内置工程之间轮换。启动时已经自动展示 glass-panel，
+   * 点一下到 glass-simple（简单毛玻璃 + 开源图标），再点到 smart-home。
+   * 不用弹菜单也能都看得到。
    */
-  var DEMO_KEYS = ['glass-panel', 'smart-home'];
+  var DEMO_KEYS = ['glass-panel', 'glass-simple', 'smart-home'];
 
   function loadDemo() {
     var demos = global.LV_DEMOS || {};
